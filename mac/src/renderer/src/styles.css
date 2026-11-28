@@ -1,0 +1,51 @@
+/* Global styles and design tokens, ported from the prototype's <helmet> block. */
+:root{color-scheme:light;--bg:#EDE8DE;--card:#FBF9F4;--surface:#FFFDF9;--surface-2:#F3EFE6;--line:#DDD6C8;--line-2:#C9C1B1;--ink:#1F1D1A;--ink-2:#4A463F;--ink-3:#6B665D;--accent:#2F4A63;--accent-ink:#22384C;--accent-tint:#DCE4EC;--on-accent:#FBF9F4;--success:#4E7D5B;--danger:#B23A22;--danger-tint:#F5DDD5;--neutral:#6B665D;--frame:#E6E0D4;--glass:255,255,255;--paper-rgb:253,251,247;--ink-rgb:31,29,26;--shadow-rgb:60,45,20;--blob-1:oklch(0.86 0.07 55 / .8);--blob-2:oklch(0.87 0.05 165 / .6);--blob-3:oklch(0.85 0.06 28 / .5);--shadow:inset 0 1px 0 rgba(255,255,255,.8),0 1px 2px rgba(60,45,20,.05),0 12px 32px rgba(60,45,20,.06);--t-int:#2F4A63;--t-broll:#4E7D5B;--t-arch:#A57F12;--t-ver:#C2621B;--t-rec:#3E7A86;--t-gfx:#6B665D}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#151412;--card:#211F1C;--surface:#2A2724;--surface-2:#1E1C19;--line:#3A3630;--line-2:#4D4840;--ink:#ECE6DA;--ink-2:#C8C1B3;--ink-3:#A39C8F;--accent:#9FBAD3;--accent-ink:#BFD2E4;--accent-tint:#243039;--on-accent:#151412;--success:#86B892;--danger:#E8795C;--danger-tint:#3D221A;--neutral:#A39C8F;--frame:#2C2925;--glass:46,43,39;--paper-rgb:33,31,28;--ink-rgb:236,230,218;--shadow-rgb:0,0,0;--blob-1:oklch(0.36 0.06 55 / .5);--blob-2:oklch(0.34 0.05 165 / .4);--blob-3:oklch(0.33 0.06 28 / .35);--shadow:inset 0 1px 0 rgba(255,255,255,.04),0 1px 2px rgba(0,0,0,.4),0 12px 32px rgba(0,0,0,.3);--t-int:#9FBAD3;--t-broll:#86B892;--t-arch:#D6B44C;--t-ver:#E89A5C;--t-rec:#7FC0C9;--t-gfx:#A39C8F}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:'Hanken Grotesk',system-ui,sans-serif;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent;overscroll-behavior:none}
+#root{height:100%}
+button,input,textarea,select{font:inherit;color:inherit}
+button{-webkit-user-select:none;user-select:none;touch-action:manipulation}
+a{color:var(--accent)}a:hover{color:var(--accent-ink)}
+::selection{background:var(--accent-tint)}
+::placeholder{color:var(--ink-3);opacity:.85}
+:focus-visible{outline:2.5px solid var(--accent);outline-offset:2px}
+@keyframes uxRise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes uxFade{from{opacity:0}to{opacity:1}}
+@keyframes uxDrop{from{opacity:0;transform:translateY(-6px) scale(.98)}to{opacity:1;transform:none}}
+@keyframes uxDrawer{from{transform:translateX(-110%)}to{transform:none}}
+@keyframes uxSheetIn{from{transform:translateX(110%)}to{transform:none}}
+@keyframes uxSheetUp{from{transform:translateY(100%)}to{transform:none}}
+@keyframes uxToast{from{opacity:0;transform:translate(-50%,14px)}to{opacity:1;transform:translate(-50%,0)}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+/* ——— Pseudo-state classes (the prototype's style-hover / style-active / style-focus) ———
+   Like the prototype runtime, these use !important so they win over inline styles.
+   :active rules come after :hover so a press overrides a hover transform. */
+.hv-tint:hover{background:var(--accent-tint)!important;color:var(--accent-ink)!important}
+.hv-bdc:hover{border-color:var(--accent)!important;color:var(--accent-ink)!important}
+.hv-bd:hover{border-color:var(--accent)!important}
+.hv-c:hover{color:var(--accent-ink)!important}
+.hv-s2:hover{background:var(--surface-2)!important}
+.hv-danger:hover{background:var(--danger-tint)!important;color:var(--danger)!important}
+.hv-dangerbg:hover{background:var(--danger-tint)!important}
+.hv-bright:hover{filter:brightness(1.08)!important}
+.hv-lift:hover{transform:translateY(-2px)!important}
+.hv-tile:hover{border-color:var(--accent)!important;color:var(--accent-ink)!important;background:rgba(var(--glass),.3)!important}
+.fc-bd:focus{border-color:var(--accent)!important}
+.ac-92:active{transform:scale(.92)!important}
+.ac-94:active{transform:scale(.94)!important}
+.ac-95:active{transform:scale(.95)!important}
+.ac-96:active{transform:scale(.96)!important}
+.ac-97:active{transform:scale(.97)!important}
+.ac-98:active{transform:scale(.98)!important}
+.ac-985:active{transform:scale(.985)!important}
+.ac-s2:active{background:var(--surface-2)!important}
+
+/* ——— macOS window chrome ———
+   The glass header (and the sketch pad's top bar) move the window; controls inside them don't.
+   Overlays are no-drag so they cancel the header's drag region underneath them. */
+.drag{-webkit-app-region:drag}
+.drag button,.drag input,.drag label,.drag textarea,.drag select,.no-drag{-webkit-app-region:no-drag}
+.drag .drag{-webkit-app-region:drag}
+.drag .drag button,.drag .drag input{-webkit-app-region:no-drag}

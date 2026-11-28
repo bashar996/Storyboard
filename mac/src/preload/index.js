@@ -1,0 +1,29 @@
+import { contextBridge, ipcRenderer, webFrame } from 'electron'
+
+function subscribe(channel, cb) {
+  const h = (_e, ...args) => cb(...args)
+  ipcRenderer.on(channel, h)
+  return () => ipcRenderer.removeListener(channel, h)
+}
+
+contextBridge.exposeInMainWorld('docboard', {
+  platform: process.platform,
+  /** Board JSON text from userData/board.json, or null. */
+  loadBoard: () => ipcRenderer.invoke('board:load'),
+  /** Atomically write the board JSON text. */
+  saveBoard: json => ipcRenderer.invoke('board:save', String(json)),
+  /** Native save dialog → `<title>.storyboard.json`. Resolves { ok, path } or { ok:false, canceled }. */
+  exportBoard: (json, name) => ipcRenderer.invoke('board:export', { json: String(json), name: String(name) }),
+  /** Native open dialog. Resolves { ok, text } or { ok:false, canceled }. */
+  importBoard: () => ipcRenderer.invoke('board:import'),
+  /** Native message box. Resolves true when the first (confirm) button is chosen. */
+  confirm: opts => ipcRenderer.invoke('dialog:confirm', opts),
+  setTheme: theme => ipcRenderer.send('theme:set', theme),
+  setUiState: state => ipcRenderer.send('ui:state', state),
+  isFullScreen: () => ipcRenderer.invoke('win:isFullScreen'),
+  zoomFactor: () => webFrame.getZoomFactor(),
+  flushed: () => ipcRenderer.send('app:flushed'),
+  onMenu: cb => subscribe('menu', cb),
+  onFlush: cb => subscribe('app:flush', cb),
+  onFullScreen: cb => subscribe('win:fullscreen', cb)
+})

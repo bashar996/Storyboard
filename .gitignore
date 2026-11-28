@@ -1,0 +1,13 @@
+.DS_Store
+# Xcode
+xcuserdata/
+*.xcuserstate
+DerivedData/
+ipad/build/
+# Node / Electron
+node_modules/
+dist/
+out/
+release/
+*.log
+.vite/
