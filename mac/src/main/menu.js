@@ -33,6 +33,7 @@ export function buildMenu({ send, isDev, showShortcuts }) {
         sep,
         cmd('import', 'Import Backup…', 'CmdOrCtrl+O'),
         cmd('export', 'Export Backup…', 'CmdOrCtrl+E'),
+        cmd('designExport', 'Export for Claude Design…', 'Shift+CmdOrCtrl+E'),
         sep,
         cmd('blankBoard', 'Start a Blank Board…'),
         cmd('sampleBoard', 'Load Sample Board…'),
@@ -68,6 +69,7 @@ export function buildMenu({ send, isDev, showShortcuts }) {
         cmd('nextShot', 'Next Shot', 'CmdOrCtrl+]'),
         sep,
         cmd('duplicate', 'Duplicate Shot'),
+        cmd('designExportShot', 'Export Shot for Claude Design…'),
         cmd('delete', 'Delete Shot')
       ]
     },
@@ -88,9 +90,10 @@ export function syncMenu(menu, s) {
   for (const v of ['board', 'strip', 'script']) set('view:' + v, { checked: s.view === v, enabled: !s.sketch })
   set('toggleTheme', { checked: s.theme === 'dark' })
   const board = !s.sketch
-  for (const id of ['newShot', 'newSequence', 'import', 'export', 'blankBoard', 'sampleBoard', 'toggleSidebar']) set(id, { enabled: board })
+  for (const id of ['newShot', 'newSequence', 'import', 'export', 'designExport', 'blankBoard', 'sampleBoard', 'toggleSidebar']) set(id, { enabled: board })
   set('sketch', { enabled: board && s.hasSel })
   set('duplicate', { enabled: board && s.hasSel })
+  set('designExportShot', { enabled: board && s.hasSel })
   set('delete', { enabled: board && s.hasSel })
   set('prevShot', { enabled: s.hasShots })
   set('nextShot', { enabled: s.hasShots })

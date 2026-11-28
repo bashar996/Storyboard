@@ -1,6 +1,8 @@
-import { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, net, protocol, screen, session } from 'electron'
-import { join, normalize, sep, extname } from 'node:path'
-import { promises as fsp, renameSync } from 'node:fs'
+import { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, net, protocol, screen, session, shell } from 'electron'
+import { join, normalize, sep, extname, basename } from 'node:path'
+import { promises as fsp, renameSync, existsSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { buildMenu, syncMenu } from './menu'
 import { createWriter, writeAtomic, writeAtomicSync, readJsonSync } from './store'
@@ -146,6 +148,61 @@ function registerIpc() {
     if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true }
     const text = await fsp.readFile(res.filePaths[0], 'utf8')
     return { ok: true, text, path: res.filePaths[0] }
+  })
+
+  // "Export for Claude Design": the renderer builds the files, we write them as a folder or a .zip.
+  handle('design:save', async (e, { name, files, zip } = {}) => {
+    const folder = String(name || 'Claude Design').replace(/[/\\:]/g, '-').replace(/^\.+/, '').slice(0, 120) || 'Claude Design'
+    if (!Array.isArray(files) || !files.length || files.length > 2000) throw new Error('Bad export payload')
+    let total = 0
+    const clean = files.map(f => {
+      const fname = basename(String(f && f.name || ''))
+      if (!fname || fname.startsWith('.') || fname !== String(f.name)) throw new Error('Bad file name')
+      const data = typeof f.data === 'string' ? f.data : f.data instanceof Uint8Array ? Buffer.from(f.data) : null
+      if (data == null) throw new Error('Bad file data')
+      total += data.length
+      return { fname, data }
+    })
+    if (total > 2 * 1024 * 1024 * 1024) throw new Error('Export too large')
+    const writeAll = async dir => {
+      await fsp.mkdir(dir, { recursive: true })
+      for (const f of clean) await fsp.writeFile(join(dir, f.fname), f.data)
+    }
+    const win = winOf(e)
+    if (zip) {
+      const res = await dialog.showSaveDialog(win, {
+        title: 'Export for Claude Design',
+        buttonLabel: 'Export',
+        defaultPath: join(app.getPath('documents'), folder + '.zip'),
+        filters: [{ name: 'Zip archive', extensions: ['zip'] }],
+        properties: ['createDirectory', 'showOverwriteConfirmation']
+      })
+      if (res.canceled || !res.filePath) return { ok: false, canceled: true }
+      const work = await fsp.mkdtemp(join(tmpdir(), 'docboard-export-'))
+      try {
+        const dir = join(work, folder)
+        await writeAll(dir)
+        const tmpZip = join(work, 'out.zip')
+        await new Promise((res2, rej) => execFile('/usr/bin/ditto', ['-c', '-k', '--norsrc', '--noextattr', '--noqtn', '--noacl', '--keepParent', dir, tmpZip], err => err ? rej(err) : res2()))
+        await fsp.rm(res.filePath, { force: true })
+        await fsp.copyFile(tmpZip, res.filePath)
+      } finally { await fsp.rm(work, { recursive: true, force: true }).catch(() => {}) }
+      shell.showItemInFolder(res.filePath)
+      return { ok: true, path: res.filePath }
+    }
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Export for Claude Design',
+      message: `Choose where to save the “${folder}” folder.`,
+      buttonLabel: 'Save Here',
+      defaultPath: app.getPath('documents'),
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true }
+    let dest = join(res.filePaths[0], folder)
+    for (let i = 2; existsSync(dest); i++) dest = join(res.filePaths[0], `${folder} ${i}`)
+    await writeAll(dest)
+    shell.showItemInFolder(dest)
+    return { ok: true, path: dest }
   })
 
   handle('dialog:confirm', async (e, o = {}) => {

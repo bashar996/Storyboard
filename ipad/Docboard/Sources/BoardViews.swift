@@ -205,6 +205,8 @@ struct SequenceHeader: View {
             .buttonStyle(PressStyle(scale: 0.97))
             .hoverEffect(.lift)
             .accessibilityLabel("Add a shot to this sequence")
+            IconButton(symbol: "sparkles", size: m.hbIn, iconSize: 17, tint: T.ink3, label: "Export sequence for Claude Design") { store.exportForDesign(.sequences([sq.id])) }
+                .help("Export this sequence for Claude Design")
             if canDelete {
                 IconButton(symbol: "trash", size: m.hbIn, iconSize: 17, tint: T.ink3, label: "Delete sequence") { store.deleteSequence(sq.id) }
             }
@@ -321,7 +323,8 @@ struct ShotCard: View {
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .onTapGesture { open(s.id) }
         .draggable(ShotDrag.token(s.id)) {
-            FrameThumb(shot: s, placeholderSize: 28).frame(width: 180).onAppear { store.dragId = s.id }
+            // Drag previews render outside the view tree, so pass the store in explicitly.
+            FrameThumb(shot: s, placeholderSize: 28).frame(width: 180).environment(store).onAppear { store.dragId = s.id }
         }
         .onDrop(of: [.utf8PlainText, .image], delegate: CardDrop(store: store, targetId: s.id, targeted: $targeted))
         .contextMenu { ShotMenu(id: s.id) }
@@ -400,6 +403,9 @@ struct ShotMenu: View {
             Button { store.move(id, by: -1) } label: { Label("Move Earlier", systemImage: "arrow.left") }
             Button { store.move(id, by: 1) } label: { Label("Move Later", systemImage: "arrow.right") }
             Button { store.duplicate(id) } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
+            Divider()
+            Button { store.exportForDesign(.shot(id)) } label: { Label("Export Shot for Claude Design…", systemImage: "sparkles") }
+            Button { store.exportForDesign(.sequences([s.seqId])) } label: { Label("Export Sequence for Claude Design…", systemImage: "rectangle.stack") }
             Divider()
             Button(role: .destructive) { store.delete(id) } label: { Label("Delete Shot", systemImage: "trash") }
         }
@@ -510,7 +516,7 @@ struct StripBlock: View {
             if pencil { store.sketchOpen = true }
         }
         .hoverEffect(.highlight)
-        .draggable(ShotDrag.token(s.id)) { FrameThumb(shot: s, placeholderSize: 28).frame(width: 160) }
+        .draggable(ShotDrag.token(s.id)) { FrameThumb(shot: s, placeholderSize: 28).frame(width: 160).environment(store) }
         .onDrop(of: [.utf8PlainText, .image], delegate: CardDrop(store: store, targetId: s.id, targeted: $targeted))
         .contextMenu { ShotMenu(id: s.id) }
     }

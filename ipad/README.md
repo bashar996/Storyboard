@@ -37,6 +37,19 @@ Data lives in `Application Support/Docboard/` (`board.json` plus an `images/` fo
 - **Storage:** images are stored as files instead of data URLs in IndexedDB, which Safari can evict, and the board is saved when the app goes to the background.
 - **Keyboard / menu bar:** ⌘N new shot, ⇧⌘N new sequence, ⌘1/2/3 views, ⌘D sketch, ⌘[ / ⌘] previous/next, ⌥⌘[ / ⌥⌘] move, ⌘O import, ⌘E export. The bare keys ←/→, N, D and Esc also work when no text field has focus. In the sketch pad: B/P/M/E tools, [ ] size, ⌘Z / ⇧⌘Z, Esc = Done.
 
+## Export for Claude Design
+
+Exports the whole film, chosen sequences, or one shot as a folder (or .zip) to upload to a Claude Design project:
+
+- `README.md`: the brief. Film facts, an optional direction note, how to read the files, the shorthand spelled out, and the shot list with timecodes.
+- `storyboard.json`: the same data, machine-readable (`format: docboard.claude-design`).
+- `contact-sheet.jpg`: every shot in order on one page.
+- Per shot `Sxx-yy_frame.jpg` (as on the board), `Sxx-yy_still.*` (original still) and `Sxx-yy_sketch.png` (the drawing alone, when drawn over a still).
+
+Both apps write the same package: see `ipad/Docboard/Sources/DesignExport.swift` and `mac/src/renderer/src/designExport.js`, and keep them in step.
+
+On iPad, open it from ⋯ → Export for Claude Design, ⇧⌘E, the ✦ button on a sequence header, or a card’s long-press menu.
+
 ## Moving boards between iPad and Mac
 
 Both apps read and write the same `<title>.storyboard.json`, with images as data URLs. iPad ink exports as a PNG layer, so the Mac shows it. The iPad also embeds its PencilKit strokes, so a board that goes iPad → Mac → iPad keeps its strokes editable, unless the Mac changed that sketch. Ink drawn on the Mac comes into the iPad as a raster layer. You can draw over it or clear it, but the eraser only removes iPad strokes.

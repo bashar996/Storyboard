@@ -58,6 +58,7 @@ final class BoardStore {
     var drawer = false
     var importRequested = false
     var exportRequested = false
+    var designExport: DesignExportRequest?
 
     @ObservationIgnored let images: ImageStore
     @ObservationIgnored weak var undoManager: UndoManager?
@@ -353,6 +354,17 @@ final class BoardStore {
             guard !Task.isCancelled, let self, self.toast?.id == t else { return }
             withAnimation(T.ease) { self.toast = nil }
         }
+    }
+
+    // MARK: Claude Design export
+
+    /// Opens the export sheet (after the ⋯ popover has had time to close, if it was open).
+    func exportForDesign(_ scope: ExportScope) {
+        let wasOpen = menuOpen
+        menuOpen = false
+        drawer = false
+        let go: () -> Void = { [weak self] in self?.designExport = DesignExportRequest(scope: scope) }
+        if wasOpen { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { go() } } else { go() }
     }
 
     // MARK: Board actions with confirmation

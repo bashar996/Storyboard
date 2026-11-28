@@ -4,6 +4,7 @@
 import React from 'react'
 import { css } from './css'
 import { ASPECTS, uid as mkUid, normalizeBoard, backupName } from './board'
+import { buildPackage, select as dxSelect, layout as dxLayout } from './designExport'
 
 const api = typeof window !== 'undefined' ? window.docboard : undefined
 const isMac = !!api && api.platform === 'darwin'
@@ -47,7 +48,8 @@ export default class App extends React.Component {
     theme: 'light', sbOpen: true, drawer: false, menu: false,
     sketch: false, tool: 'pen', size: 1, color: '#1F1D1A', onion: false, thirds: true, pencilOnly: false,
     dragId: null, overId: null, toast: null,
-    fullscreen: false, zoom: 1, loaded: false
+    fullscreen: false, zoom: 1, loaded: false,
+    dx: null, dxDir: ''
   };
 
   uid() { return mkUid(); }
@@ -88,7 +90,7 @@ export default class App extends React.Component {
     try { ui = JSON.parse(localStorage.getItem('docboard.ui') || '{}'); } catch (_) {}
     const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
     const theme = q.get('theme') || ui.theme || (sysDark ? 'dark' : 'light');
-    const patch = { theme, sbOpen: ui.sbOpen ?? true };
+    const patch = { theme, sbOpen: ui.sbOpen ?? true, dxDir: ui.designDirection || '' };
     if (q.get('touch') === '1') patch.coarse = true;
     if (q.get('view')) patch.view = q.get('view');
     if (q.get('sb') === '0') patch.sbOpen = false;
@@ -198,6 +200,8 @@ export default class App extends React.Component {
       case 'prevShot': return this.step(-1);
       case 'nextShot': return this.step(1);
       case 'duplicate': return this.dupShot();
+      case 'designExport': return this.openDesignExport({ kind: 'film' });
+      case 'designExportShot': if (st.selId) this.openDesignExport({ kind: 'shot', id: st.selId }); return;
       case 'delete': return this.delShot();
       default:
     }
@@ -233,6 +237,7 @@ export default class App extends React.Component {
       else if (e.key === 'Escape') this.saveSketch();
       return;
     }
+    if (this.state.dx) { if (e.key === 'Escape' && !this.state.dx.busy) this.setState({ dx: null }); return; }
     if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === 'Escape') this.setState({ selId: null, menu: false, drawer: false });
     else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); this.step(e.key === 'ArrowRight' ? 1 : -1); }
@@ -568,6 +573,32 @@ export default class App extends React.Component {
       this.toast('Board imported');
     } catch (_) { this.toast('That file isn’t a storyboard backup'); }
   };
+  // ——— Export for Claude Design (see designExport.js) ———
+  openDesignExport(scope) {
+    const p = this.state.project, sel = this.selShot();
+    const seqOf = id => (p.shots.find(s => s.id === id) || {}).seqId;
+    const mode = scope.kind;
+    const seqIds = scope.kind === 'sequences' ? scope.ids : [scope.kind === 'shot' ? seqOf(scope.id) : (sel ? sel.seqId : p.sequences[0] && p.sequences[0].id)].filter(Boolean);
+    const shotId = scope.kind === 'shot' ? scope.id : (sel ? sel.id : this.orderedIds()[0]);
+    this.setState({ dx: { mode, seqIds, shotId, busy: false }, menu: false, drawer: false });
+  }
+  dxScope() {
+    const d = this.state.dx; if (!d) return null;
+    if (d.mode === 'film') return { kind: 'film' };
+    if (d.mode === 'sequences') return d.seqIds.length ? { kind: 'sequences', ids: d.seqIds } : null;
+    return d.shotId ? { kind: 'shot', id: d.shotId } : null;
+  }
+  dxPatch(patch) { this.setState(s => ({ dx: s.dx ? { ...s.dx, ...patch } : s.dx })); }
+  dxRun = async zip => {
+    const scope = this.dxScope(); if (!scope || !api || this.state.dx.busy) return;
+    this.dxPatch({ busy: true });
+    try {
+      const pkg = await buildPackage(this.state.project, scope, this.state.dxDir);
+      const r = await api.saveDesignExport(pkg.name, pkg.files, zip);
+      if (r && r.ok) { this.setState({ dx: null }); this.toast(zip ? 'Zip saved for Claude Design' : 'Folder saved for Claude Design'); }
+      else this.dxPatch({ busy: false });
+    } catch (_) { this.dxPatch({ busy: false }); this.toast('Couldn’t build the export'); }
+  };
   newBoard = async () => {
     this.setState({ menu: false });
     if (!(await confirmBox({ message: 'Start a blank board?', detail: 'Export a backup first if you want to keep this one.', confirm: 'Start Blank Board' }))) return;
@@ -632,6 +663,7 @@ export default class App extends React.Component {
         sbBg: selShot && selShot.seqId === sq.id ? 'rgba(var(--ink-rgb),.06)' : 'transparent',
         onTitle: e => this.updSeq(sq.id, { title: e.target.value }),
         onAdd: () => this.addShot(sq.id), onDelete: () => this.delSeq(sq.id), onJump: () => this.jump(sq.id),
+        onExport: () => this.openDesignExport({ kind: 'sequences', ids: [sq.id] }),
         onDragOverEnd: e => { if (!this.state.dragId) return; e.preventDefault(); if (this.state.overId !== 'end-' + sq.id) this.setState({ overId: 'end-' + sq.id }); },
         onDropEnd: e => { e.preventDefault(); this.dropBefore(this.state.dragId, null, sq.id); }
       };
@@ -684,6 +716,27 @@ export default class App extends React.Component {
     const t = st.toast, clampDur = v => Math.max(0, Math.min(36000, v));
     const S = selShot;
 
+    let dx = null;
+    if (st.dx) {
+      const d = st.dx, L = dxLayout(p), scope = this.dxScope(), sum = scope ? dxSelect(p, scope) : null;
+      const pick = on => ({ bg: on ? 'var(--accent-tint)' : 'transparent', icon: on ? 'check_circle' : 'radio_button_unchecked', ic: on ? 'var(--accent)' : 'var(--line-2)' });
+      dx = {
+        busy: d.busy, dir: st.dxDir, isFilm: d.mode === 'film', isSeqs: d.mode === 'sequences', isShot: d.mode === 'shot',
+        modes: [['film', 'Whole film'], ['sequences', 'Sequences'], ['shot', 'One shot']].map(([k, label]) => ({ k, label, ...chip(d.mode === k, () => this.dxPatch({ mode: k }), label) })),
+        seqs: L.seqs.map(sq => { const on = d.seqIds.includes(sq.seq.id); return { id: sq.seq.id, num: sq.num, title: sq.title, meta: `${sq.shots.length} shot${sq.shots.length === 1 ? '' : 's'} · ${fmt(sq.dur)}`, ...pick(on), onClick: () => this.dxPatch({ seqIds: on ? d.seqIds.filter(x => x !== sq.seq.id) : [...d.seqIds, sq.seq.id] }) }; }),
+        seqCount: `${d.seqIds.length} of ${L.seqs.length} selected`, allLabel: d.seqIds.length === L.seqs.length ? 'Clear' : 'Select all',
+        toggleAll: () => this.dxPatch({ seqIds: d.seqIds.length === L.seqs.length ? [] : L.seqs.map(sq => sq.seq.id) }),
+        shotGroups: L.seqs.map(sq => ({ id: sq.seq.id, label: `SEQ ${sq.num} · ${sq.title}`, shots: sq.shots.map(i => { const on = d.shotId === i.shot.id; return { id: i.shot.id, num: i.num, img: i.shot.img, framing: i.shot.framing, meta: `${i.shot.framing} · ${i.shot.dur || 0}s`, desc: i.shot.desc || 'No description', descFg: i.shot.desc ? 'var(--ink)' : 'var(--ink-3)', ...pick(on), onClick: () => this.dxPatch({ shotId: i.shot.id }) }; }) })),
+        summary: sum && sum.shotCount ? `${sum.shotCount} shot${sum.shotCount === 1 ? '' : 's'} · ${fmt(sum.runtime)}` : '',
+        summary2: sum && sum.shotCount ? `${sum.frames} frame${sum.frames === 1 ? '' : 's'} · ${sum.stills} still${sum.stills === 1 ? '' : 's'}` : '',
+        empty: d.mode === 'sequences' ? 'Pick at least one sequence' : 'Nothing to export yet',
+        canRun: !!(sum && sum.shotCount) && !d.busy,
+        onDir: e => { this.setState({ dxDir: e.target.value }); this.saveUi({ designDirection: e.target.value }); },
+        close: () => { if (!d.busy) this.setState({ dx: null }); },
+        saveFolder: () => this.dxRun(false), saveZip: () => this.dxRun(true)
+      };
+    }
+
     const activeSeq = st.activeSeq || (p.sequences[0] && p.sequences[0].id);
     const seqChips = seqs.map(sq => {
       const on = sq.id === activeSeq;
@@ -711,7 +764,8 @@ export default class App extends React.Component {
       isBoard: st.view === 'board', isStrip: st.view === 'strip', isScript: st.view === 'script',
       themeIcon: st.theme === 'dark' ? 'light_mode' : 'dark_mode',
       onToggleTheme: () => this.toggleTheme(),
-      menu: st.menu, sketch: st.sketch && hasSel,
+      menu: st.menu, sketch: st.sketch && hasSel, dx,
+      exportForDesign: () => this.openDesignExport({ kind: 'film' }), exportShotForDesign: () => S && this.openDesignExport({ kind: 'shot', id: S.id }),
       toastOn: !!t, toastMsg: t ? t.msg : '', toastHasUndo: !!(t && t.undo), toastUndo: t && t.undo ? t.undo : () => {},
       toastBottom: compact && !st.sketch ? 'calc(env(safe-area-inset-bottom) + 90px)' : 'calc(env(safe-area-inset-bottom) + 24px)',
       onTitle: e => this.upd(p => ({ ...p, title: e.target.value })),
@@ -782,6 +836,7 @@ export default class App extends React.Component {
         </div>
         {v.menu && <BoardMenu v={v} />}
         {v.sketch && <SketchPad v={v} />}
+        {v.dx && <DesignExportDialog dx={v.dx} aspectCss={v.aspectCss} />}
         {v.toastOn && (
           <div className="no-drag" style={css(`position:fixed;left:50%;bottom:${v.toastBottom};z-index:95;background:var(--ink);color:var(--bg);padding:10px 10px 10px 18px;border-radius:12px;display:flex;gap:12px;align-items:center;font-size:14.5px;font-weight:600;box-shadow:0 12px 30px rgba(var(--shadow-rgb),.25);white-space:nowrap;animation:uxToast .25s cubic-bezier(.2,.8,.2,1) both`)}>
             {v.toastMsg}
@@ -933,6 +988,7 @@ function BoardView({ v }) {
             <div style={css('display:flex;align-items:center;gap:6px')}>
               <span style={css("font:500 12px/1 'JetBrains Mono';color:var(--ink-3);white-space:nowrap;padding-right:4px")}>{sq.count} · {sq.durTxt}</span>
               <button onClick={sq.onAdd} title="Add a shot to this sequence" className="hv-bdc ac-97" style={css(`height:${v.hbSm}px;padding:0 12px 0 8px;display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line-2);border-radius:10px;background:var(--surface);font-weight:700;font-size:13.5px;cursor:pointer;transition:border-color .18s,color .18s,transform .18s`)}><I s={18}>add</I>Shot</button>
+              <button onClick={sq.onExport} title="Export this sequence for Claude Design" className="hv-bdc" style={css(`width:${v.hbSm}px;height:${v.hbSm}px;display:grid;place-items:center;border:0;border-radius:10px;background:transparent;color:var(--ink-3);cursor:pointer;transition:background-color .18s,color .18s`)}><I s={19}>auto_awesome</I></button>
               {sq.canDelete && (
                 <button onClick={sq.onDelete} title="Delete sequence" className="hv-danger" style={css(`width:${v.hbSm}px;height:${v.hbSm}px;display:grid;place-items:center;border:0;border-radius:10px;background:transparent;color:var(--ink-3);cursor:pointer;transition:background-color .18s,color .18s`)}><I s={19}>delete</I></button>
               )}
@@ -1140,6 +1196,7 @@ function Inspector({ v }) {
           <button onClick={v.moveEarlier} title="Move earlier" className="hv-bd" style={css(`height:${hb}px;padding:0 12px 0 9px;display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line-2);border-radius:10px;background:var(--surface);font-weight:600;font-size:14px;cursor:pointer`)}><I s={18}>arrow_back</I>Earlier</button>
           <button onClick={v.moveLater} title="Move later" className="hv-bd" style={css(`height:${hb}px;padding:0 9px 0 12px;display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line-2);border-radius:10px;background:var(--surface);font-weight:600;font-size:14px;cursor:pointer`)}>Later<I s={18}>arrow_forward</I></button>
           <button onClick={v.dupShot} title="Duplicate" className="hv-bd" style={css(`width:${hb}px;height:${hb}px;display:grid;place-items:center;border:1px solid var(--line-2);border-radius:10px;background:var(--surface);color:var(--ink-2);cursor:pointer`)}><I s={18}>content_copy</I></button>
+          <button onClick={v.exportShotForDesign} title="Export this shot for Claude Design" className="hv-bd" style={css(`width:${hb}px;height:${hb}px;display:grid;place-items:center;border:1px solid var(--line-2);border-radius:10px;background:var(--surface);color:var(--ink-2);cursor:pointer`)}><I s={18}>auto_awesome</I></button>
           <button onClick={v.delShot} title="Delete shot" className="hv-dangerbg" style={css(`height:${hb}px;margin-left:auto;padding:0 12px 0 9px;display:inline-flex;align-items:center;gap:5px;border:0;border-radius:10px;background:transparent;color:var(--danger);font-weight:700;font-size:14px;cursor:pointer;transition:background-color .18s`)}><I s={18}>delete</I>Delete</button>
         </div>
       </div>
@@ -1177,6 +1234,7 @@ function BoardMenu({ v }) {
           {v.aspectOpts.map(o => <button key={o.label} onClick={o.onClick} style={css(`height:36px;padding:0 10px;border-radius:999px;border:1px solid ${o.bd};background:${o.bg};color:${o.fg};font:600 12px/1 'JetBrains Mono';cursor:pointer`)}>{o.label}</button>)}
         </div>
         <div style={css('height:1px;background:var(--line);margin:4px 6px')} />
+        <button onClick={v.exportForDesign} className="hv-s2" style={css(ITEM)}><I s={19} st="color:var(--accent)">auto_awesome</I>Export for Claude Design…</button>
         <button onClick={v.exportJson} className="hv-s2" style={css(ITEM)}><I s={19} st="color:var(--ink-2)">download</I>Export backup</button>
         <button onClick={v.importJson} className="hv-s2" style={css(ITEM)}><I s={19} st="color:var(--ink-2)">upload</I>Import backup…</button>
         <div style={css('height:1px;background:var(--line);margin:4px 6px')} />
@@ -1274,5 +1332,97 @@ function SketchPad({ v }) {
         </div>
       )}
     </div>
+  );
+}
+
+function DesignExportDialog({ dx, aspectCss }) {
+  const ROW = 'display:flex;align-items:center;gap:10px;width:100%;border:0;border-radius:10px;text-align:left;cursor:pointer;color:var(--ink)';
+  return (
+    <>
+      <div className="no-drag" onClick={dx.close} style={css('position:fixed;inset:0;z-index:90;background:rgba(10,10,14,.32);animation:uxFade .2s ease both')} />
+      <div role="dialog" aria-modal="true" aria-label="Export for Claude Design" className="no-drag" style={css('position:fixed;z-index:91;left:50%;top:50%;transform:translate(-50%,-50%);width:min(580px,calc(100vw - 32px));max-height:calc(100vh - 64px);display:flex;flex-direction:column;background:rgb(var(--paper-rgb));border:1px solid rgba(var(--glass),.8);border-radius:20px;box-shadow:0 30px 80px rgba(var(--shadow-rgb),.28);overflow:hidden;animation:uxFade .2s ease both')}>
+        <div style={css('flex:none;display:flex;gap:12px;align-items:flex-start;padding:20px 20px 14px')}>
+          <span style={css('flex:none;width:40px;height:40px;border-radius:11px;background:var(--accent-tint);color:var(--accent);display:grid;place-items:center')}><I s={22}>auto_awesome</I></span>
+          <div style={css('flex:1;min-width:0')}>
+            <div style={css("font:500 26px/1.15 'Newsreader',serif;color:var(--ink)")}>Export for Claude Design</div>
+            <div style={css('margin-top:3px;font-size:13.5px;line-height:1.45;color:var(--ink-3)')}>A folder with your frames, stills, sketches and a written brief, ready to upload to a Claude Design project.</div>
+          </div>
+          <button onClick={dx.close} title="Close" style={css('flex:none;width:36px;height:36px;border:0;border-radius:10px;background:transparent;color:var(--ink-2);display:grid;place-items:center;cursor:pointer')}><I s={20}>close</I></button>
+        </div>
+        <div style={css('flex:1;min-height:0;overflow:auto;padding:0 20px 16px;display:flex;flex-direction:column;gap:18px')}>
+          <div style={css('display:flex;flex-direction:column;gap:8px')}>
+            <span style={css(LABEL)}>What to send</span>
+            <div style={css('display:flex;gap:6px')}>
+              {dx.modes.map(m => <button key={m.k} onClick={m.onClick} style={css(`height:38px;padding:0 14px;border-radius:999px;border:1px solid ${m.bd};background:${m.bg};color:${m.fg};font-weight:600;font-size:14px;cursor:pointer`)}>{m.label}</button>)}
+            </div>
+          </div>
+          {dx.isFilm && (
+            <div style={css('padding:12px 14px;border-radius:12px;background:var(--surface-2);display:flex;flex-direction:column;gap:6px')}>
+              {dx.seqs.map(sq => (
+                <div key={sq.id} style={css('display:flex;align-items:center;gap:8px')}>
+                  <span style={css("width:24px;font:600 12px/1 'JetBrains Mono';color:var(--accent)")}>{sq.num}</span>
+                  <span style={css('flex:1;min-width:0;font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis')}>{sq.title}</span>
+                  <span style={css("font:500 11.5px/1 'JetBrains Mono';color:var(--ink-3)")}>{sq.meta}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {dx.isSeqs && (
+            <div style={css('display:flex;flex-direction:column;gap:6px')}>
+              <div style={css('display:flex;align-items:center')}>
+                <span style={css('flex:1;font-size:12.5px;font-weight:600;color:var(--ink-3)')}>{dx.seqCount}</span>
+                <button onClick={dx.toggleAll} style={css('border:0;background:transparent;color:var(--accent);font-weight:700;font-size:13px;cursor:pointer')}>{dx.allLabel}</button>
+              </div>
+              <div style={css('padding:4px;border-radius:12px;background:var(--surface-2);display:flex;flex-direction:column;gap:2px')}>
+                {dx.seqs.map(sq => (
+                  <button key={sq.id} onClick={sq.onClick} className="hv-s2" style={css(`${ROW};min-height:46px;padding:0 12px;background:${sq.bg}`)}>
+                    <I s={20} st={`color:${sq.ic}`}>{sq.icon}</I>
+                    <span style={css("font:600 12px/1 'JetBrains Mono';color:var(--accent)")}>{sq.num}</span>
+                    <span style={css('flex:1;min-width:0;font-weight:600;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis')}>{sq.title}</span>
+                    <span style={css("font:500 11.5px/1 'JetBrains Mono';color:var(--ink-3)")}>{sq.meta}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {dx.isShot && (
+            <div style={css('max-height:320px;overflow:auto;padding:4px;border-radius:12px;background:var(--surface-2)')}>
+              {dx.shotGroups.map(g => (
+                <div key={g.id}>
+                  <div style={css("padding:10px 10px 4px;font:600 11px/1.2 'JetBrains Mono';letter-spacing:.08em;color:var(--ink-3)")}>{g.label}</div>
+                  {g.shots.map(s => (
+                    <button key={s.id} onClick={s.onClick} className="hv-s2" style={css(`${ROW};padding:8px;background:${s.bg}`)}>
+                      <span style={css(`flex:none;position:relative;width:72px;aspect-ratio:${aspectCss};border-radius:6px;overflow:hidden;background:var(--frame);display:grid;place-items:center`)}>
+                        {s.img ? <img src={s.img} alt="" style={css('position:absolute;inset:0;width:100%;height:100%;object-fit:cover')} /> : <span style={css("font:italic 400 14px/1 'Newsreader',serif;color:rgba(var(--ink-rgb),.42)")}>{s.framing}</span>}
+                      </span>
+                      <span style={css('flex:1;min-width:0;display:flex;flex-direction:column;gap:2px')}>
+                        <span style={css("font:600 12px/1.3 'JetBrains Mono';color:var(--accent)")}>{s.num} <span style={css('font-weight:500;color:var(--ink-3)')}>{s.meta}</span></span>
+                        <span style={css(`font-size:13.5px;font-weight:500;line-height:1.35;color:${s.descFg};display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden`)}>{s.desc}</span>
+                      </span>
+                      <I s={20} st={`color:${s.ic}`}>{s.icon}</I>
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+          <div style={css('display:flex;flex-direction:column;gap:8px')}>
+            <span style={css(LABEL)}>Direction for Claude · optional</span>
+            <textarea value={dx.dir} onChange={dx.onDir} rows={3} placeholder="e.g. Build an animatic with temp titles. Cold, foggy palette; let the archival stay black-and-white." className="fc-bd" style={css('width:100%;border:1px solid var(--line-2);border-radius:12px;background:var(--surface);padding:11px 13px;font-size:14.5px;line-height:1.5;outline:none;resize:vertical;min-height:78px;transition:border-color .18s')} />
+            <span style={css('font-size:12px;color:var(--ink-3)')}>Added to the top of the brief. It stays here for your next export.</span>
+          </div>
+        </div>
+        <div style={css('flex:none;display:flex;align-items:center;gap:10px;padding:14px 20px 16px;border-top:1px solid var(--line)')}>
+          <div style={css('flex:1;min-width:0;display:flex;flex-direction:column;gap:3px')}>
+            {dx.summary
+              ? <><span style={css("font:600 13px/1 'JetBrains Mono';color:var(--ink)")}>{dx.summary}</span><span style={css("font:500 11.5px/1 'JetBrains Mono';color:var(--ink-3)")}>{dx.summary2}</span></>
+              : <span style={css('font-size:13.5px;font-weight:600;color:var(--ink-3)')}>{dx.empty}</span>}
+          </div>
+          {dx.busy && <span style={css('font-size:13px;color:var(--ink-3)')}>Preparing…</span>}
+          <button onClick={dx.saveZip} disabled={!dx.canRun} className="hv-bd" style={css(`height:40px;padding:0 13px;display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line-2);border-radius:10px;background:var(--surface);color:var(--ink);font-weight:700;font-size:14px;cursor:${dx.canRun ? 'pointer' : 'default'};opacity:${dx.canRun ? 1 : 0.5}`)}><I s={18}>folder_zip</I>Save .zip…</button>
+          <button onClick={dx.saveFolder} disabled={!dx.canRun} style={css(`height:40px;padding:0 14px 0 11px;display:inline-flex;align-items:center;gap:7px;border:0;border-radius:10px;background:var(--accent);color:var(--on-accent);font-weight:700;font-size:14px;cursor:${dx.canRun ? 'pointer' : 'default'};opacity:${dx.canRun ? 1 : 0.5}`)}><I s={18}>create_new_folder</I>Save folder…</button>
+        </div>
+      </div>
+    </>
   );
 }

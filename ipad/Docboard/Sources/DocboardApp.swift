@@ -22,6 +22,7 @@ struct DocboardApp: App {
                 Divider()
                 Button("Import Backup…") { store.importRequested = true }.keyboardShortcut("o")
                 Button("Export Backup…") { store.exportRequested = true }.keyboardShortcut("e")
+                Button("Export for Claude Design…") { store.exportForDesign(.film) }.keyboardShortcut("e", modifiers: [.command, .shift])
             }
             CommandGroup(before: .toolbar) {
                 ForEach(Array(BoardView.allCases.enumerated()), id: \.element) { i, v in
@@ -40,6 +41,7 @@ struct DocboardApp: App {
                 Button("Move Later") { if let id = store.selId { store.move(id, by: 1) } }
                     .keyboardShortcut("]", modifiers: [.command, .option]).disabled(store.selId == nil)
                 Button("Duplicate") { if let id = store.selId { store.duplicate(id) } }.disabled(store.selId == nil)
+                Button("Export Shot for Claude Design…") { if let id = store.selId { store.exportForDesign(.shot(id)) } }.disabled(store.selId == nil)
                 Button("Delete Shot", role: .destructive) { if let id = store.selId { store.delete(id) } }
                     .disabled(store.selId == nil)
             }
@@ -83,10 +85,17 @@ enum ShareSheet {
         while let p = top.presentedViewController { top = p }
         let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
         if let pop = vc.popoverPresentationController {
-            pop.sourceView = top.view
-            let b = top.view.bounds
-            pop.sourceRect = rect ?? CGRect(x: b.maxX - 60, y: b.minY + 70, width: 1, height: 1)
-            pop.permittedArrowDirections = [.up]
+            if let rect, let window = top.view.window {
+                // `rect` is in window coordinates (SwiftUI's global space).
+                pop.sourceView = window
+                pop.sourceRect = rect
+                pop.permittedArrowDirections = .any
+            } else {
+                pop.sourceView = top.view
+                let b = top.view.bounds
+                pop.sourceRect = CGRect(x: b.maxX - 60, y: b.minY + 70, width: 1, height: 1)
+                pop.permittedArrowDirections = [.up]
+            }
         }
         top.present(vc, animated: true)
     }

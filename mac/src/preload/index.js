@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('docboard', {
   exportBoard: (json, name) => ipcRenderer.invoke('board:export', { json: String(json), name: String(name) }),
   /** Native open dialog. Resolves { ok, text } or { ok:false, canceled }. */
   importBoard: () => ipcRenderer.invoke('board:import'),
+  /** Export for Claude Design: write { name, files:[{name,data}] } as a folder, or a .zip when zip is true. */
+  saveDesignExport: (name, files, zip) => ipcRenderer.invoke('design:save', { name: String(name), files, zip: !!zip }),
   /** Native message box. Resolves true when the first (confirm) button is chosen. */
   confirm: opts => ipcRenderer.invoke('dialog:confirm', opts),
   setTheme: theme => ipcRenderer.send('theme:set', theme),

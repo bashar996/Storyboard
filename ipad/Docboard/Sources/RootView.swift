@@ -32,6 +32,11 @@ struct RootView: View {
             if case .success(let url) = result { importFile(url) }
         }
         .onChange(of: store.exportRequested) { _, v in if v { store.exportRequested = false; exportBackup() } }
+        .sheet(item: $store.designExport) { req in
+            DesignExportSheet(scope: req.scope, board: store.board, selected: store.selId)
+                .environment(store)
+                .preferredColorScheme(theme == "dark" ? .dark : theme == "light" ? .light : nil)
+        }
         .onOpenURL { url in openURL = url }
         .alert("Open this backup?", isPresented: Binding(get: { openURL != nil }, set: { if !$0 { openURL = nil } })) {
             Button("Replace Board", role: .destructive) { if let u = openURL { importFile(u) }; openURL = nil }
@@ -138,6 +143,8 @@ struct RootView: View {
 
     /// Bare-key shortcuts from the prototype (only when no text field has focus).
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
+        // Key presses bubble up from a focused TextField too, so step aside while text is being edited.
+        if UIResponder.isEditingText { return .ignored }
         guard press.modifiers.isEmpty || press.modifiers == .shift else { return .ignored }
         switch press.key {
         case .leftArrow: store.step(-1); return .handled
@@ -183,6 +190,20 @@ struct RootView: View {
             store.showToast("Couldn’t export the board")
         }
     }
+}
+
+@MainActor
+extension UIResponder {
+    private static weak var captured: UIResponder?
+
+    /// True when a text field or text view is first responder (i.e. the user is typing).
+    static var isEditingText: Bool {
+        captured = nil
+        UIApplication.shared.sendAction(#selector(captureFirstResponder), to: nil, from: nil, for: nil)
+        return captured is UITextField || captured is UITextView
+    }
+
+    @objc private func captureFirstResponder() { UIResponder.captured = self }
 }
 
 struct Scrim: View {
@@ -328,6 +349,7 @@ struct BoardMenu: View {
                 .padding(.horizontal, 10).frame(minHeight: 44)
 
                 Divider().overlay(T.line).padding(.horizontal, 6).padding(.vertical, 4)
+                menuRow("sparkles", "Export for Claude Design…") { store.exportForDesign(.film) }
                 menuRow("square.and.arrow.up", "Export backup…") { store.exportRequested = true }
                 menuRow("square.and.arrow.down", "Import backup…") { store.menuOpen = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { store.importRequested = true } }
                 Divider().overlay(T.line).padding(.horizontal, 6).padding(.vertical, 4)
@@ -400,6 +422,9 @@ struct SidebarView: View {
                         .dropDestination(for: String.self) { items, _ in
                             guard let id = items.first.flatMap(ShotDrag.id) else { return false }
                             store.drop(id, before: nil, seqId: sq.id); return true
+                        }
+                        .contextMenu {
+                            Button { store.exportForDesign(.sequences([sq.id])) } label: { Label("Export Sequence for Claude Design…", systemImage: "sparkles") }
                         }
                     }
                     Button { store.addSequence() } label: {

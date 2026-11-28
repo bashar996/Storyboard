@@ -42,6 +42,19 @@ scripts/adhoc-sign.sh  ad-hoc codesign in a temp folder (iCloud xattrs break cod
   `{title, aspect, sequences, shots:[{id, seqId, type, framing, move, dur, desc, audio, loc, status, photo, ink, img}]}`
   with images as data URLs. Import accepts boards without `aspect` and old boards (img without ink → photo).
 
+## Export for Claude Design
+
+Exports the whole film, chosen sequences, or one shot as a folder (or .zip) to upload to a Claude Design project:
+
+- `README.md`: the brief. Film facts, an optional direction note, how to read the files, the shorthand spelled out, and the shot list with timecodes.
+- `storyboard.json`: the same data, machine-readable (`format: docboard.claude-design`).
+- `contact-sheet.jpg`: every shot in order on one page.
+- Per shot `Sxx-yy_frame.jpg` (as on the board), `Sxx-yy_still.*` (original still) and `Sxx-yy_sketch.png` (the drawing alone, when drawn over a still).
+
+Both apps write the same package: see `ipad/Docboard/Sources/DesignExport.swift` and `mac/src/renderer/src/designExport.js`, and keep them in step.
+
+On the Mac, open it from File → Export for Claude Design (⇧⌘E), the ✦ button on a sequence header, or the ✦ button in the shot inspector.
+
 ## Keyboard
 
 Menu: ⌘N new shot · ⇧⌘N new sequence · ⌘O import · ⌘E export · ⌘1/2/3 views · ⌃⌘S sidebar ·
