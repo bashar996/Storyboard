@@ -14,6 +14,8 @@ struct DocboardApp: App {
         }
         .onChange(of: phase) { _, p in
             if p != .active { store.saveNow() }
+            if p == .background { store.sync.flushInBackground() }
+            if p == .active { store.sync.poke() }
         }
         .commands {
             CommandGroup(replacing: .newItem) {

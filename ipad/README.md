@@ -5,7 +5,7 @@ Native SwiftUI + PencilKit app (iPadOS 18+). It recreates the Docboard design ha
 ## Run it
 
 1. Open `Docboard.xcodeproj` in Xcode.
-2. Select the **Docboard** target → *Signing & Capabilities* → choose your Team (needed to run on a real iPad).
+2. Copy `Config/Secrets.example.xcconfig` to `Config/Secrets.xcconfig` (git-ignored) and set `DEVELOPMENT_TEAM` to your Apple team id (needed to run on a real iPad). To use Google Drive sync, also set `GOOGLE_IOS_CLIENT_ID` (see [../SYNC.md](../SYNC.md)).
 3. Pick an iPad (or an iPad simulator) and press ⌘R.
 
 The project is generated from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen). After adding or removing source files, run `xcodegen generate`. You can also add files in Xcode as usual.
@@ -49,6 +49,10 @@ Exports the whole film, chosen sequences, or one shot as a folder (or .zip) to u
 Both apps write the same package: see `ipad/Docboard/Sources/DesignExport.swift` and `mac/src/renderer/src/designExport.js`, and keep them in step.
 
 On iPad, open it from ⋯ → Export for Claude Design, ⇧⌘E, the ✦ button on a sequence header, or a card’s long-press menu.
+
+## Sync with Google Drive
+
+**⋯ › Sync with Google Drive…** keeps this board in step with the Mac through your Google Drive. Setup and details are in [../SYNC.md](../SYNC.md). The code is in `SyncCore.swift` (format and merge, mirrors `mac/src/main/sync/core.js`), `SyncEngine.swift`, `SyncRemote.swift` (Drive REST and a test folder), `GoogleAuth.swift` and `SyncSheet.swift`. Image files are now named by the SHA-256 of their content, the same names sync uses.
 
 ## Moving boards between iPad and Mac
 

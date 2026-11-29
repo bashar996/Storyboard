@@ -42,6 +42,10 @@ scripts/adhoc-sign.sh  ad-hoc codesign in a temp folder (iCloud xattrs break cod
   `{title, aspect, sequences, shots:[{id, seqId, type, framing, move, dur, desc, audio, loc, status, photo, ink, img}]}`
   with images as data URLs. Import accepts boards without `aspect` and old boards (img without ink → photo).
 
+## Sync with Google Drive
+
+**⋯ › Sync with Google Drive…** keeps the board in step with the iPad through your Google Drive. Put your OAuth client in `mac/google-oauth.json` (git-ignored) before building. Setup is in [../SYNC.md](../SYNC.md). The engine runs in the main process (`src/main/sync/`): `core.js` (format and merge, mirrors the iPad's `SyncCore.swift`), `engine.js`, `remote-drive.js`, `remote-folder.js` and `auth.js` (browser sign-in with PKCE, token in the Keychain via safeStorage). The renderer sends every save with an edit number, and merged boards come back through `sync:apply`. The renderer refuses one if it has newer edits, and the engine tries again.
+
 ## Export for Claude Design
 
 Exports the whole film, chosen sequences, or one shot as a folder (or .zip) to upload to a Claude Design project:

@@ -59,6 +59,8 @@ final class BoardStore {
     var importRequested = false
     var exportRequested = false
     var designExport: DesignExportRequest?
+    var syncOpen = false
+    var glossaryOpen = false
 
     @ObservationIgnored let images: ImageStore
     @ObservationIgnored weak var undoManager: UndoManager?
@@ -66,6 +68,10 @@ final class BoardStore {
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private let fileURL: URL
     @ObservationIgnored private(set) var undoSerial = 0
+    /// Bumped on every board change; sync uses it to tell whether the board moved while it was busy.
+    @ObservationIgnored private(set) var editSerial = 0
+    @ObservationIgnored var onEdit: (() -> Void)?
+    let sync = SyncManager()
 
     init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Docboard", isDirectory: true)
@@ -79,8 +85,9 @@ final class BoardStore {
         }
         if ProcessInfo.processInfo.arguments.contains("-resetBoard") { board = .sample() }
         let keep = Set(board.shots.flatMap { [$0.frame.photo, $0.frame.drawing, $0.frame.legacyInk, $0.frame.img].compactMap { $0 } })
-        images.collectGarbage(keeping: keep)
+        images.collectGarbage(keeping: keep.union(SyncManager.retainedMediaNames()))
         applyLaunchArguments()
+        sync.attach(self)
     }
 
     /// Debug launch arguments, mirroring the prototype's URL params (used for screenshots).
@@ -100,6 +107,8 @@ final class BoardStore {
     // MARK: Persistence
 
     private func scheduleSave() {
+        editSerial += 1
+        onEdit?()
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
@@ -116,6 +125,15 @@ final class BoardStore {
         } catch {
             showToast("Couldn’t save. Export a backup.")
         }
+    }
+
+    /// A merged board from Google Drive sync. Not undoable (undo would only fight the other device).
+    func applySynced(_ b: Board) {
+        board = b
+        if let id = selId, b.shot(id) == nil { selId = nil; sketchOpen = false }
+        undoManager?.removeAllActions()
+        undoSerial += 1
+        saveNow()
     }
 
     // MARK: Undo plumbing

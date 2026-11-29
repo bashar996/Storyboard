@@ -2,9 +2,11 @@ import UIKit
 import PencilKit
 import ImageIO
 import SwiftUI
+import CryptoKit
 
 /// Image files live next to the board JSON instead of inside it (the web version kept
-/// huge data URLs in one IndexedDB record). Names are unique per version, so caching is safe.
+/// huge data URLs in one IndexedDB record). New files are named by the SHA-256 of their bytes
+/// (the same names sync uses on Google Drive), so a name always means the same content and caching is safe.
 final class ImageStore: @unchecked Sendable {
     let dir: URL
     private let cache = NSCache<NSString, UIImage>()
@@ -19,8 +21,15 @@ final class ImageStore: @unchecked Sendable {
 
     @discardableResult
     func write(_ data: Data, ext: String) -> String? {
-        let name = UUID().uuidString.lowercased() + "." + ext
+        let name = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() + "." + ext
+        if FileManager.default.fileExists(atPath: url(name).path) { return name }
         do { try data.write(to: url(name), options: .atomic); return name } catch { return nil }
+    }
+
+    /// Store a file under a given (content-hash) name, e.g. one downloaded by sync.
+    func writeNamed(_ data: Data, _ name: String) {
+        guard !FileManager.default.fileExists(atPath: url(name).path) else { return }
+        try? data.write(to: url(name), options: .atomic)
     }
 
     func data(_ name: String?) -> Data? {

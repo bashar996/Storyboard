@@ -7,4 +7,8 @@ A storyboarding tool for documentary films. A **board** (one film) holds ordered
 | **iPad** (main) | [`ipad/`](ipad/README.md) | SwiftUI + PencilKit, iPadOS 18+ |
 | **Mac** | [`mac/`](mac/README.md) | Electron + React |
 
-Both apps export and import the same `<title>.storyboard.json` backup, so a board can move between iPad and Mac (AirDrop, Files, iCloud Drive…).
+**Sync:** both apps can keep the board in step through your Google Drive. See [SYNC.md](SYNC.md) for the one-time setup.
+
+**Shot terms:** each footage type, framing, camera move and status is explained in the shot panel (under the chips) and in **⋯ › Shot terms explained**.
+
+Both apps also export and import the same `<title>.storyboard.json` backup, so you can move a board by hand (AirDrop, Files…).

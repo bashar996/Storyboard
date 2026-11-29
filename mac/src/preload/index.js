@@ -11,7 +11,7 @@ contextBridge.exposeInMainWorld('docboard', {
   /** Board JSON text from userData/board.json, or null. */
   loadBoard: () => ipcRenderer.invoke('board:load'),
   /** Atomically write the board JSON text. */
-  saveBoard: json => ipcRenderer.invoke('board:save', String(json)),
+  saveBoard: (json, seq) => ipcRenderer.invoke('board:save', String(json), Number(seq) || 0),
   /** Native save dialog → `<title>.storyboard.json`. Resolves { ok, path } or { ok:false, canceled }. */
   exportBoard: (json, name) => ipcRenderer.invoke('board:export', { json: String(json), name: String(name) }),
   /** Native open dialog. Resolves { ok, text } or { ok:false, canceled }. */
@@ -19,6 +19,19 @@ contextBridge.exposeInMainWorld('docboard', {
   /** Export for Claude Design: write { name, files:[{name,data}] } as a folder, or a .zip when zip is true. */
   saveDesignExport: (name, files, zip) => ipcRenderer.invoke('design:save', { name: String(name), files, zip: !!zip }),
   /** Native message box. Resolves true when the first (confirm) button is chosen. */
+  /** Google Drive sync. */
+  sync: {
+    status: () => ipcRenderer.invoke('sync:status'),
+    signIn: () => ipcRenderer.invoke('sync:signIn'),
+    cancelSignIn: () => ipcRenderer.invoke('sync:cancelSignIn'),
+    now: () => ipcRenderer.invoke('sync:now'),
+    choose: which => ipcRenderer.invoke('sync:choose', String(which)),
+    disconnect: () => ipcRenderer.invoke('sync:disconnect'),
+    applied: (id, seq) => ipcRenderer.send('sync:applied', { id, seq }),
+    poke: () => ipcRenderer.send('sync:poke'),
+    onStatus: cb => subscribe('sync:status', cb),
+    onApply: cb => subscribe('sync:apply', cb)
+  },
   confirm: opts => ipcRenderer.invoke('dialog:confirm', opts),
   setTheme: theme => ipcRenderer.send('theme:set', theme),
   setUiState: state => ipcRenderer.send('ui:state', state),

@@ -6,6 +6,14 @@ import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { buildMenu, syncMenu } from './menu'
 import { createWriter, writeAtomic, writeAtomicSync, readJsonSync } from './store'
+import { createSync } from './sync/engine'
+import { googleAuth } from './sync/auth'
+import { driveRemote } from './sync/remote-drive'
+import { folderRemote } from './sync/remote-folder'
+
+// Google OAuth client for Drive sync, baked in at build time from mac/google-oauth.json (see README).
+// eslint-disable-next-line no-undef
+const GOOGLE = typeof __GOOGLE_OAUTH__ === 'object' && __GOOGLE_OAUTH__ ? __GOOGLE_OAUTH__ : {}
 
 const isDev = !app.isPackaged
 const DEV_URL = process.env.ELECTRON_RENDERER_URL
@@ -52,6 +60,8 @@ let menu = null
 let quitting = false
 let boardWriter = null
 let winState = null
+let sync = null
+let auth = null
 
 // ——— Window state (bounds + theme) ———
 function loadWindowState() {
@@ -117,11 +127,42 @@ function registerIpc() {
     }
   })
 
-  handle('board:save', async (_e, json) => {
+  handle('board:save', async (_e, json, seq) => {
     if (typeof json !== 'string' || json.length > 1024 * 1024 * 1024) throw new Error('Bad board payload')
     await boardWriter.write(json)
+    if (sync) sync.onLocalSave(json, Number(seq) || 0)
     return true
   })
+
+  // ——— Google Drive sync ———
+  handle('sync:status', () => ({ ...(sync ? sync.status : { state: 'off' }), configured: syncConfigured() }))
+  handle('sync:signIn', async () => {
+    if (!sync) return { ok: false }
+    if (auth) {
+      sendSyncStatus({ ...sync.status, state: 'signingIn', error: null })
+      try { await auth.signIn() } catch (err) {
+        const cancelled = /cancelled/.test(String(err && err.message))
+        sendSyncStatus({ ...sync.status, state: 'off', error: cancelled ? null : 'Couldn’t sign in to Google. ' + String(err && err.message || '') })
+        return { ok: false }
+      }
+    }
+    await sync.enable()
+    return { ok: true }
+  })
+  handle('sync:cancelSignIn', () => { if (auth) auth.cancelSignIn(); return true })
+  handle('sync:now', () => { if (sync) sync.syncNow(); return true })
+  handle('sync:choose', (_e, which) => { if (sync && (which === 'remote' || which === 'local')) return sync.choose(which); return null })
+  handle('sync:disconnect', async () => {
+    if (!sync) return true
+    await sync.disable()
+    if (auth) await auth.signOut()
+    return true
+  })
+  on('sync:applied', (_e, r) => {
+    const w = r && applyWaiters.get(r.id)
+    if (w) { applyWaiters.delete(r.id); w(typeof r.seq === 'number' ? r.seq : null) }
+  })
+  on('sync:poke', () => { if (sync) sync.poke() })
 
   handle('board:export', async (e, { json, name } = {}) => {
     if (typeof json !== 'string') throw new Error('Bad board payload')
@@ -235,6 +276,48 @@ function registerIpc() {
   })
 }
 
+// ——— Sync plumbing ———
+const applyWaiters = new Map()
+let applySerial = 0
+function syncConfigured() { return !!process.env.DOCBOARD_SYNC_FOLDER || !!GOOGLE.clientId }
+function sendSyncStatus(status) {
+  const win = mainWindow
+  if (win && !win.isDestroyed()) win.webContents.send('sync:status', { ...status, configured: syncConfigured() })
+}
+/** Hand a merged board to the renderer. Resolves its new edit number, or null if it had newer edits. */
+function applyToRenderer(json, seq) {
+  const win = mainWindow
+  if (!win || win.isDestroyed()) return Promise.resolve(null)
+  const id = ++applySerial
+  return new Promise(resolve => {
+    applyWaiters.set(id, resolve)
+    win.webContents.send('sync:apply', { id, json, seq })
+    setTimeout(() => { if (applyWaiters.delete(id)) resolve(null) }, 20000)
+  })
+}
+function initSync() {
+  const dir = join(app.getPath('userData'), 'sync')
+  const folder = process.env.DOCBOARD_SYNC_FOLDER
+  if (!folder && GOOGLE.clientId) auth = googleAuth({ clientId: GOOGLE.clientId, clientSecret: GOOGLE.clientSecret, tokenFile: join(dir, 'google-token.bin') })
+  sync = createSync({
+    dir,
+    mode: folder ? 'folder' : 'drive',
+    forceEnabled: !!folder,
+    deviceName: process.env.DOCBOARD_DEVICE_NAME,
+    makeRemote: () => folder ? folderRemote(folder) : driveRemote(auth),
+    auth,
+    apply: applyToRenderer,
+    onStatus: sendSyncStatus,
+    backup: async text => {
+      const bdir = join(app.getPath('userData'), 'Backups')
+      await fsp.mkdir(bdir, { recursive: true })
+      const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19)
+      await writeAtomic(join(bdir, `Before sync ${stamp}.storyboard.json`), text)
+    }
+  })
+  sync.init().catch(() => {})
+}
+
 // ——— Renderer protocol (app://docboard/…) with a strict CSP ———
 function registerProtocol() {
   const root = normalize(RENDERER_DIR + sep)
@@ -304,6 +387,7 @@ function createWindow() {
   win.webContents.on('will-attach-webview', e => e.preventDefault())
 
   const sendFs = v => { if (!win.isDestroyed()) win.webContents.send('win:fullscreen', v) }
+  win.on('focus', () => { if (sync) sync.poke() })
   win.on('enter-full-screen', () => sendFs(true))
   win.on('leave-full-screen', () => sendFs(false))
 
@@ -393,6 +477,7 @@ app.whenReady().then(() => {
   registerProtocol()
   hardenSession()
   registerIpc()
+  initSync()
   menu = buildMenu({ send: sendMenu, isDev, showShortcuts })
   Menu.setApplicationMenu(menu)
   createWindow()

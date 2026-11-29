@@ -4,6 +4,7 @@
 import React from 'react'
 import { css } from './css'
 import { ASPECTS, uid as mkUid, normalizeBoard, backupName } from './board'
+import * as G from './glossary'
 import { buildPackage, select as dxSelect, layout as dxLayout } from './designExport'
 
 const api = typeof window !== 'undefined' ? window.docboard : undefined
@@ -49,7 +50,8 @@ export default class App extends React.Component {
     sketch: false, tool: 'pen', size: 1, color: '#1F1D1A', onion: false, thirds: true, pencilOnly: false,
     dragId: null, overId: null, toast: null,
     fullscreen: false, zoom: 1, loaded: false,
-    dx: null, dxDir: ''
+    dx: null, dxDir: '',
+    sync: { state: 'off' }, syncOpen: false, glossOpen: false
   };
 
   uid() { return mkUid(); }
@@ -107,13 +109,20 @@ export default class App extends React.Component {
       this._unsub.push(api.onMenu(cmd => this.onMenu(cmd)));
       this._unsub.push(api.onFlush(() => this.onFlush()));
       this._unsub.push(api.onFullScreen(v => this.setState({ fullscreen: !!v })));
+      if (api.sync) {
+        this._unsub.push(api.sync.onStatus(s => this.onSyncStatus(s)));
+        this._unsub.push(api.sync.onApply(m => this.onSyncApply(m)));
+        api.sync.status().then(s => this.onSyncStatus(s)).catch(() => {});
+      }
       api.isFullScreen().then(v => this.setState({ fullscreen: !!v })).catch(() => {});
       this.setState({ zoom: this.zoom() });
     }
     this.load().then(p => {
       if (p && p.sequences && p.shots) this.setState({ project: p });
       this._ready = true;
-      this.setState({ loaded: true });
+      this._seq = 0;
+      // Hand the board to the main process once, so sync has it before the first edit.
+      this.setState({ loaded: true }, () => this.save(this.state.project));
       const si = q.get('sel');
       if (si != null) {
         const ids = this.orderedIds(), id = ids[Math.min(ids.length - 1, +si || 0)];
@@ -156,7 +165,7 @@ export default class App extends React.Component {
     } catch (e) { return null; }
   }
   async save(p) {
-    try { if (api) await api.saveBoard(JSON.stringify(p)); }
+    try { if (api) await api.saveBoard(JSON.stringify(p), this._seq || 0); }
     catch (e) { this.toast('Couldn’t save. Export a backup.'); }
   }
   persist() {
@@ -213,7 +222,32 @@ export default class App extends React.Component {
     else this.setState({ drawer: !st.drawer });
   }
 
-  upd(fn, extra) { this.setState(s => ({ project: fn(s.project), ...(extra || {}) }), () => this.persist()); }
+  upd(fn, extra) { this._seq = (this._seq || 0) + 1; this.setState(s => ({ project: fn(s.project), ...(extra || {}) }), () => this.persist()); }
+
+  // ——— Google Drive sync (the work happens in the main process, see src/main/sync) ———
+  onSyncStatus(s) {
+    if (!s) return;
+    this.setState(st => ({ sync: s, syncOpen: st.syncOpen || s.state === 'choose' }));
+  }
+  /** A merged board from another device. Refused while this window has newer edits; the main process retries. */
+  onSyncApply({ id, json, seq }) {
+    const busy = seq !== (this._seq || 0) || this._pending || (this.state.sketch && this._dirty);
+    let p = null;
+    if (!busy) { try { p = normalizeBoard(JSON.parse(json)); } catch (_) { p = null; } }
+    if (!p) { api.sync.applied(id, null); return; }
+    this._seq = (this._seq || 0) + 1;
+    const n = this._seq;
+    this.setState(st => {
+      const keep = p.shots.some(x => x.id === st.selId);
+      return { project: p, selId: keep ? st.selId : null, sketch: keep ? st.sketch : false };
+    }, () => { this._pending = true; this.flushSave(); });
+    api.sync.applied(id, n);
+  }
+  syncSignIn = () => { if (api && api.sync) api.sync.signIn(); };
+  syncDisconnect = async () => {
+    if (!(await confirmBox({ message: 'Stop syncing with Google Drive?', detail: 'The board stays on this Mac and in your Google Drive. You can turn sync back on later.', confirm: 'Stop Syncing' }))) return;
+    api.sync.disconnect();
+  };
   updShot(id, patch) { this.upd(p => ({ ...p, shots: p.shots.map(s => s.id === id ? { ...s, ...patch } : s) })); }
   updSeq(id, patch) { this.upd(p => ({ ...p, sequences: p.sequences.map(s => s.id === id ? { ...s, ...patch } : s) })); }
   selShot() { return this.state.project.shots.find(s => s.id === this.state.selId); }
@@ -225,6 +259,8 @@ export default class App extends React.Component {
   }
 
   onKey(e) {
+    if (this.state.glossOpen) { if (e.key === 'Escape') this.setState({ glossOpen: false }); return; }
+    if (this.state.syncOpen) { if (e.key === 'Escape' && this.state.sync.state !== 'choose') this.setState({ syncOpen: false }); return; }
     const t = e.target, typing = t && (/INPUT|TEXTAREA|SELECT/.test(t.tagName) || t.isContentEditable);
     if (this.state.sketch) {
       const k = e.key.toLowerCase();
@@ -610,6 +646,52 @@ export default class App extends React.Component {
     this.upd(() => this.sample(), { selId: null, menu: false });
   };
 
+  syncVals() {
+    const st = this.state, s = st.sync || { state: 'off' };
+    const ago = t => {
+      if (!t) return '';
+      const m = Math.round((Date.now() - t) / 60000);
+      return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(t).toLocaleDateString();
+    };
+    const on = !!s.enabled && s.state !== 'off';
+    const acct = s.account ? (s.account.email || s.account.name || '') : '';
+    let line = '', tone = 'var(--ink-3)', icon = 'cloud_done';
+    if (s.state === 'syncing') { line = 'Syncing…'; icon = 'cloud_sync'; }
+    else if (s.state === 'error') { line = s.error || 'Couldn’t sync'; tone = 'var(--danger)'; icon = 'cloud_off'; }
+    else if (s.state === 'signedOut') { line = s.error || 'Signed out of Google'; tone = 'var(--danger)'; icon = 'sync_problem'; }
+    else if (s.note) line = s.note;
+    else if (s.lastSync) line = `Synced ${ago(s.lastSync)}`;
+    else line = 'Waiting to sync…';
+    const c = s.choice;
+    return {
+      open: st.syncOpen,
+      configured: s.configured !== false,
+      isFolder: s.mode === 'folder',
+      off: !on && s.state !== 'signingIn' && s.state !== 'signedOut',
+      signingIn: s.state === 'signingIn',
+      choose: s.state === 'choose' && !!c,
+      on: on && s.state !== 'choose',
+      signedOut: s.state === 'signedOut',
+      error: s.state === 'off' ? s.error : null,
+      acct, line, tone, icon,
+      showHeader: (on || s.state === 'signedOut') && s.state !== 'off',
+      choiceTitle: c ? (c.title || 'Untitled documentary') : '',
+      choiceMeta: c ? `${c.shots} shot${c.shots === 1 ? '' : 's'} in ${c.sequences} sequence${c.sequences === 1 ? '' : 's'}${c.device ? ` · last changed on ${c.device}${c.savedAt ? ', ' + ago(c.savedAt) : ''}` : ''}` : '',
+      close: () => this.setState({ syncOpen: false }),
+      openDialog: () => this.setState({ syncOpen: true, menu: false, drawer: false }),
+      signIn: this.syncSignIn,
+      cancelSignIn: () => api && api.sync.cancelSignIn(),
+      now: () => api && api.sync.now(),
+      disconnect: this.syncDisconnect,
+      useRemote: () => api && api.sync.choose('remote'),
+      useLocal: async () => {
+        if (!(await confirmBox({ message: 'Replace the board in Google Drive?', detail: 'Your iPad will switch to this Mac’s board the next time it syncs.', confirm: 'Replace' }))) return;
+        api.sync.choose('local');
+      },
+      cancelChoice: () => { api && api.sync.disconnect(); this.setState({ syncOpen: false }); }
+    };
+  }
+
   renderVals() {
     const st = this.state, p = st.project, K = this.K, w = st.w;
     const h = st.h, rail = h < 540 && w >= 560 && w < 1000;
@@ -681,10 +763,14 @@ export default class App extends React.Component {
         dur: S.dur, durTxt: fmt(S.dur), desc: S.desc || '', audio: S.audio || '', loc: S.loc || '',
         descShort: S.desc || ((seq && seq.title) || 'Untitled'),
         sketchLabel: S.img ? 'Draw on frame' : 'Sketch frame', uploadLabel: S.photo || (S.img && !S.ink) ? 'Replace still' : 'Add still',
-        typeOpts: K.TYPES.map(t => chip(t.k === S.type, up({ type: t.k }), t.k, t.c)),
-        framingOpts: K.FRAMINGS.map(f => chip(f === S.framing, up({ framing: f }), f)),
-        moveOpts: K.MOVES.map(m => chip(m === S.move, up({ move: m }), m)),
+        typeOpts: K.TYPES.map(t => ({ ...chip(t.k === S.type, up({ type: t.k }), t.k, t.c), title: G.FOOTAGE[t.k] })),
+        framingOpts: K.FRAMINGS.map(f => ({ ...chip(f === S.framing, up({ framing: f }), f), title: G.FRAMING[f] && `${G.FRAMING[f][0]}: ${G.FRAMING[f][1]}` })),
+        moveOpts: K.MOVES.map(m => ({ ...chip(m === S.move, up({ move: m }), m), title: G.MOVES[m] })),
         statusOpts: K.STATUSES.map(s => chip(s.k === S.status, up({ status: s.k }), s.label, s.c)),
+        typeNote: [S.type, G.FOOTAGE[S.type]],
+        framingNote: G.FRAMING[S.framing] ? [`${S.framing} · ${G.FRAMING[S.framing][0]}`, G.FRAMING[S.framing][1]] : null,
+        moveNote: [S.move, G.MOVES[S.move]],
+        statusNote: [(K.STATUSES.find(x => x.k === S.status) || {}).label || S.status, G.STATUS[S.status]],
         seqOpts: p.sequences.map((q, i) => ({ ...chip(q.id === S.seqId, () => { if (q.id !== S.seqId) this.dropBefore(S.id, null, q.id); }, pad(i + 1) + ' · ' + (q.title || 'Untitled')), key: q.id }))
       };
     }
@@ -765,6 +851,9 @@ export default class App extends React.Component {
       themeIcon: st.theme === 'dark' ? 'light_mode' : 'dark_mode',
       onToggleTheme: () => this.toggleTheme(),
       menu: st.menu, sketch: st.sketch && hasSel, dx,
+      sx: this.syncVals(),
+      glossOpen: st.glossOpen, openGloss: () => this.setState({ glossOpen: true, menu: false, drawer: false }), closeGloss: () => this.setState({ glossOpen: false }),
+      aspectNote: [p.aspect, G.ASPECT[p.aspect]],
       exportForDesign: () => this.openDesignExport({ kind: 'film' }), exportShotForDesign: () => S && this.openDesignExport({ kind: 'shot', id: S.id }),
       toastOn: !!t, toastMsg: t ? t.msg : '', toastHasUndo: !!(t && t.undo), toastUndo: t && t.undo ? t.undo : () => {},
       toastBottom: compact && !st.sketch ? 'calc(env(safe-area-inset-bottom) + 90px)' : 'calc(env(safe-area-inset-bottom) + 24px)',
@@ -837,6 +926,8 @@ export default class App extends React.Component {
         {v.menu && <BoardMenu v={v} />}
         {v.sketch && <SketchPad v={v} />}
         {v.dx && <DesignExportDialog dx={v.dx} aspectCss={v.aspectCss} />}
+        {v.sx.open && <SyncDialog sx={v.sx} />}
+        {v.glossOpen && <GlossaryDialog close={v.closeGloss} types={this.K.TYPES} />}
         {v.toastOn && (
           <div className="no-drag" style={css(`position:fixed;left:50%;bottom:${v.toastBottom};z-index:95;background:var(--ink);color:var(--bg);padding:10px 10px 10px 18px;border-radius:12px;display:flex;gap:12px;align-items:center;font-size:14.5px;font-weight:600;box-shadow:0 12px 30px rgba(var(--shadow-rgb),.25);white-space:nowrap;animation:uxToast .25s cubic-bezier(.2,.8,.2,1) both`)}>
             {v.toastMsg}
@@ -889,6 +980,9 @@ function Header({ v }) {
             <button key={x.k} onClick={x.onClick} className="ac-96" style={css(`height:${v.hbIn}px;padding:0 12px;display:inline-flex;align-items:center;gap:6px;border:0;border-radius:9px;background:${x.bg};color:${x.fg};box-shadow:${x.sh};font-weight:700;font-size:13.5px;cursor:pointer;white-space:nowrap;transition:background-color .18s,color .18s,box-shadow .2s,transform .18s`)}><I s={18}>{x.icon}</I>{x.label}</button>
           ))}
         </div>
+      )}
+      {v.sx.showHeader && (
+        <button onClick={v.sx.openDialog} title={`Google Drive sync · ${v.sx.line}`} className="hv-tint ac-95" style={css(`width:${v.hb}px;height:${v.hb}px;display:grid;place-items:center;border:0;border-radius:10px;background:transparent;color:${v.sx.tone === 'var(--danger)' ? 'var(--danger)' : 'var(--ink-2)'};cursor:pointer;flex:none;transition:background-color .18s,color .18s,transform .18s`)}><I s={21}>{v.sx.icon}</I></button>
       )}
       <button onClick={v.onToggleTheme} title="Light or dark" className="hv-tint ac-95" style={css(`width:${v.hb}px;height:${v.hb}px;display:grid;place-items:center;border:0;border-radius:10px;background:transparent;color:var(--ink-2);cursor:pointer;flex:none;transition:background-color .18s,color .18s,transform .18s`)}><I s={21}>{v.themeIcon}</I></button>
       {v.headerNav && (
@@ -1111,20 +1205,29 @@ function ScriptView({ v }) {
 function Chips({ list, kind, hbChip }) {
   return list.map(o => {
     const key = o.key || o.label;
-    if (kind === 'dot') return <button key={key} onClick={o.onClick} className="ac-96" style={css(`height:${hbChip}px;padding:0 13px 0 11px;display:inline-flex;align-items:center;gap:7px;border-radius:999px;border:1px solid ${o.bd};background:${o.bg};color:${o.fg};font-size:14px;font-weight:600;cursor:pointer;transition:background-color .18s,border-color .18s,color .18s,transform .18s`)}><span style={css(`width:8px;height:8px;border-radius:50%;background:${o.dot}`)} />{o.label}</button>;
-    if (kind === 'framing') return <button key={key} onClick={o.onClick} className="ac-96" style={css(`height:${hbChip}px;min-width:48px;padding:0 12px;border-radius:999px;border:1px solid ${o.bd};background:${o.bg};color:${o.fg};font-size:14px;font-weight:600;cursor:pointer;transition:background-color .18s,border-color .18s,color .18s,transform .18s`)}>{o.label}</button>;
-    if (kind === 'seq') return <button key={key} onClick={o.onClick} className="ac-96" style={css(`height:${hbChip}px;max-width:100%;padding:0 13px;border-radius:999px;border:1px solid ${o.bd};background:${o.bg};color:${o.fg};font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background-color .18s,border-color .18s,color .18s,transform .18s`)}>{o.label}</button>;
-    return <button key={key} onClick={o.onClick} className="ac-96" style={css(`height:${hbChip}px;padding:0 12px;border-radius:999px;border:1px solid ${o.bd};background:${o.bg};color:${o.fg};font-size:14px;font-weight:600;cursor:pointer;transition:background-color .18s,border-color .18s,color .18s,transform .18s`)}>{o.label}</button>;
+    if (kind === 'dot') return <button key={key} onClick={o.onClick} title={o.title} className="ac-96" style={css(`height:${hbChip}px;padding:0 13px 0 11px;display:inline-flex;align-items:center;gap:7px;border-radius:999px;border:1px solid ${o.bd};background:${o.bg};color:${o.fg};font-size:14px;font-weight:600;cursor:pointer;transition:background-color .18s,border-color .18s,color .18s,transform .18s`)}><span style={css(`width:8px;height:8px;border-radius:50%;background:${o.dot}`)} />{o.label}</button>;
+    if (kind === 'framing') return <button key={key} onClick={o.onClick} title={o.title} className="ac-96" style={css(`height:${hbChip}px;min-width:48px;padding:0 12px;border-radius:999px;border:1px solid ${o.bd};background:${o.bg};color:${o.fg};font-size:14px;font-weight:600;cursor:pointer;transition:background-color .18s,border-color .18s,color .18s,transform .18s`)}>{o.label}</button>;
+    if (kind === 'seq') return <button key={key} onClick={o.onClick} title={o.title} className="ac-96" style={css(`height:${hbChip}px;max-width:100%;padding:0 13px;border-radius:999px;border:1px solid ${o.bd};background:${o.bg};color:${o.fg};font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background-color .18s,border-color .18s,color .18s,transform .18s`)}>{o.label}</button>;
+    return <button key={key} onClick={o.onClick} title={o.title} className="ac-96" style={css(`height:${hbChip}px;padding:0 12px;border-radius:999px;border:1px solid ${o.bd};background:${o.bg};color:${o.fg};font-size:14px;font-weight:600;cursor:pointer;transition:background-color .18s,border-color .18s,color .18s,transform .18s`)}>{o.label}</button>;
   });
 }
 
-function Field({ label, children }) {
+function Field({ label, children, onHelp }) {
   return (
     <div style={css('display:flex;flex-direction:column;gap:9px')}>
-      <span style={css(LABEL)}>{label}</span>
+      <div style={css('display:flex;align-items:center;gap:6px')}>
+        <span style={css(LABEL + ';flex:1')}>{label}</span>
+        {onHelp && <button onClick={onHelp} style={css('display:inline-flex;align-items:center;gap:4px;border:0;background:transparent;color:var(--accent);font-weight:600;font-size:12.5px;cursor:pointer;padding:0')}><I s={16}>help</I>What do these mean?</button>}
+      </div>
       {children}
     </div>
   );
+}
+
+/** One line under a chip group: what the selected value means. */
+function Note({ n }) {
+  if (!n || !n[1]) return null;
+  return <div style={css('font-size:13px;line-height:1.45;color:var(--ink-3)')}><b style={css('color:var(--ink-2);font-weight:700;margin-right:6px')}>{n[0]}</b>{n[1]}</div>;
 }
 
 function Inspector({ v }) {
@@ -1168,9 +1271,9 @@ function Inspector({ v }) {
           </div>
         </div>
 
-        <Field label="Footage"><div style={css(WRAP)}><Chips list={sel.typeOpts} kind="dot" hbChip={v.hbChip} /></div></Field>
-        <Field label="Framing"><div style={css(WRAP)}><Chips list={sel.framingOpts} kind="framing" hbChip={v.hbChip} /></div></Field>
-        <Field label="Camera movement"><div style={css(WRAP)}><Chips list={sel.moveOpts} kind="plain" hbChip={v.hbChip} /></div></Field>
+        <Field label="Footage" onHelp={v.openGloss}><div style={css(WRAP)}><Chips list={sel.typeOpts} kind="dot" hbChip={v.hbChip} /></div><Note n={sel.typeNote} /></Field>
+        <Field label="Framing"><div style={css(WRAP)}><Chips list={sel.framingOpts} kind="framing" hbChip={v.hbChip} /></div><Note n={sel.framingNote} /></Field>
+        <Field label="Camera movement"><div style={css(WRAP)}><Chips list={sel.moveOpts} kind="plain" hbChip={v.hbChip} /></div><Note n={sel.moveNote} /></Field>
         <Field label="Duration">
           <div style={css('display:flex;align-items:center;gap:12px')}>
             <div style={css('display:flex;align-items:center;height:46px;border:1px solid var(--line-2);border-radius:12px;background:var(--surface);overflow:hidden')}>
@@ -1190,7 +1293,7 @@ function Inspector({ v }) {
         <Field label="Location · subject · source">
           <input value={sel.loc} onChange={v.onLoc} placeholder="Where, who, or archive reference" className="fc-bd" style={css('width:100%;height:46px;border:1px solid var(--line-2);border-radius:12px;background:var(--surface);padding:0 13px;font-size:16px;outline:none;transition:border-color .18s')} />
         </Field>
-        <Field label="Status"><div style={css(WRAP)}><Chips list={sel.statusOpts} kind="dot" hbChip={v.hbChip} /></div></Field>
+        <Field label="Status"><div style={css(WRAP)}><Chips list={sel.statusOpts} kind="dot" hbChip={v.hbChip} /></div><Note n={sel.statusNote} /></Field>
         <Field label="Sequence"><div style={css(WRAP)}><Chips list={sel.seqOpts} kind="seq" hbChip={v.hbChip} /></div></Field>
         <div style={css('display:flex;flex-wrap:wrap;gap:6px;padding-top:16px;border-top:1px solid var(--line)')}>
           <button onClick={v.moveEarlier} title="Move earlier" className="hv-bd" style={css(`height:${hb}px;padding:0 12px 0 9px;display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line-2);border-radius:10px;background:var(--surface);font-weight:600;font-size:14px;cursor:pointer`)}><I s={18}>arrow_back</I>Earlier</button>
@@ -1231,16 +1334,19 @@ function BoardMenu({ v }) {
       <div className="no-drag" style={css('position:fixed;z-index:81;top:calc(env(safe-area-inset-top) + 70px);right:calc(env(safe-area-inset-right) + 14px);width:min(310px,calc(100vw - 28px));background:rgba(var(--paper-rgb),.92);backdrop-filter:blur(24px) saturate(150%);-webkit-backdrop-filter:blur(24px) saturate(150%);border:1px solid rgba(var(--glass),.8);border-radius:16px;box-shadow:inset 0 1px 0 rgba(var(--glass),.9),0 24px 60px rgba(var(--shadow-rgb),.18);padding:6px;display:flex;flex-direction:column;gap:2px;animation:uxDrop .2s cubic-bezier(.2,.8,.2,1) both')}>
         <span style={css(`padding:8px 10px 4px;${LABEL}`)}>Frame aspect</span>
         <div style={css('display:flex;flex-wrap:wrap;gap:5px;padding:4px 8px 8px')}>
-          {v.aspectOpts.map(o => <button key={o.label} onClick={o.onClick} style={css(`height:36px;padding:0 10px;border-radius:999px;border:1px solid ${o.bd};background:${o.bg};color:${o.fg};font:600 12px/1 'JetBrains Mono';cursor:pointer`)}>{o.label}</button>)}
+          {v.aspectOpts.map(o => <button key={o.label} onClick={o.onClick} title={G.ASPECT[o.label]} style={css(`height:36px;padding:0 10px;border-radius:999px;border:1px solid ${o.bd};background:${o.bg};color:${o.fg};font:600 12px/1 'JetBrains Mono';cursor:pointer`)}>{o.label}</button>)}
         </div>
+        <div style={css('padding:0 10px 8px')}><Note n={v.aspectNote} /></div>
         <div style={css('height:1px;background:var(--line);margin:4px 6px')} />
+        <button onClick={v.openGloss} className="hv-s2" style={css(ITEM)}><I s={19} st="color:var(--ink-2)">menu_book</I>Shot terms explained</button>
+        <button onClick={v.sx.openDialog} className="hv-s2" style={css(ITEM)}><I s={19} st="color:var(--ink-2)">{v.sx.on ? v.sx.icon : 'cloud'}</I><span style={css('flex:1')}>Sync with Google Drive…</span>{v.sx.on && <span style={css("font:500 11.5px/1 'JetBrains Mono';color:var(--ink-3)")}>On</span>}</button>
         <button onClick={v.exportForDesign} className="hv-s2" style={css(ITEM)}><I s={19} st="color:var(--accent)">auto_awesome</I>Export for Claude Design…</button>
         <button onClick={v.exportJson} className="hv-s2" style={css(ITEM)}><I s={19} st="color:var(--ink-2)">download</I>Export backup</button>
         <button onClick={v.importJson} className="hv-s2" style={css(ITEM)}><I s={19} st="color:var(--ink-2)">upload</I>Import backup…</button>
         <div style={css('height:1px;background:var(--line);margin:4px 6px')} />
         <button onClick={v.newBoard} className="hv-s2" style={css(ITEM)}><I s={19} st="color:var(--ink-2)">note_add</I>Start a blank board</button>
         <button onClick={v.loadSample} className="hv-s2" style={css(ITEM + ';color:var(--ink-2)')}><I s={19}>auto_stories</I>Load sample board</button>
-        <div style={css('margin:6px;padding:10px 12px;border-radius:12px;background:var(--surface-2);font-size:12.5px;line-height:1.5;color:var(--ink-3)')}>Saved on this Mac. Export a backup to move a board between your Mac, iPad and iPhone.</div>
+        <div style={css('margin:6px;padding:10px 12px;border-radius:12px;background:var(--surface-2);font-size:12.5px;line-height:1.5;color:var(--ink-3)')}>{v.sx.on ? `Saved on this Mac and synced with Google Drive${v.sx.acct ? ' (' + v.sx.acct + ')' : ''}.` : 'Saved on this Mac. Turn on Google Drive sync to keep it the same on your iPad.'}</div>
       </div>
     </>
   );
@@ -1332,6 +1438,122 @@ function SketchPad({ v }) {
         </div>
       )}
     </div>
+  );
+}
+
+function GlossaryDialog({ close, types }) {
+  const dot = Object.fromEntries(types.map(t => [t.k, t.c]));
+  const groups = [
+    ['Footage: what kind of material', Object.entries(G.FOOTAGE).map(([k, m]) => [k, null, m, dot[k]])],
+    ['Framing: how much the frame shows', Object.entries(G.FRAMING).map(([k, [n, m]]) => [k, n, m])],
+    ['Camera movement', Object.entries(G.MOVES).map(([k, m]) => [k, null, m])],
+    ['Status', Object.entries(G.STATUS).map(([k, m]) => [k === 'Clearance' ? 'Needs clearance' : k, null, m, k === 'Captured' ? 'var(--success)' : k === 'Clearance' ? 'var(--danger)' : 'var(--neutral)'])],
+    ['Audio shorthand', G.SOUND.map(([k, m]) => [k, null, m])],
+    ['Frame aspect: the shape of the picture', Object.entries(G.ASPECT).map(([k, m]) => [k, null, m])],
+    ['Other words', G.OTHER.map(([k, m]) => [k, null, m])]
+  ];
+  return (
+    <>
+      <div className="no-drag" onClick={close} style={css('position:fixed;inset:0;z-index:90;background:rgba(10,10,14,.32);animation:uxFade .2s ease both')} />
+      <div role="dialog" aria-modal="true" aria-label="Shot terms" className="no-drag" style={css('position:fixed;z-index:91;left:50%;top:50%;transform:translate(-50%,-50%);width:min(620px,calc(100vw - 32px));max-height:calc(100vh - 64px);display:flex;flex-direction:column;background:rgb(var(--paper-rgb));border:1px solid rgba(var(--glass),.8);border-radius:20px;box-shadow:0 30px 80px rgba(var(--shadow-rgb),.28);overflow:hidden;animation:uxFade .2s ease both')}>
+        <div style={css('flex:none;display:flex;gap:12px;align-items:flex-start;padding:20px 20px 12px')}>
+          <span style={css('flex:none;width:40px;height:40px;border-radius:11px;background:var(--accent-tint);color:var(--accent);display:grid;place-items:center')}><I s={22}>menu_book</I></span>
+          <div style={css('flex:1;min-width:0')}>
+            <div style={css("font:500 26px/1.15 'Newsreader',serif;color:var(--ink)")}>Shot terms</div>
+            <div style={css('margin-top:3px;font-size:13.5px;line-height:1.45;color:var(--ink-3)')}>What each label in Docboard means, in plain words. Hover any chip to see it too.</div>
+          </div>
+          <button onClick={close} title="Close" style={css('flex:none;width:36px;height:36px;border:0;border-radius:10px;background:transparent;color:var(--ink-2);display:grid;place-items:center;cursor:pointer')}><I s={20}>close</I></button>
+        </div>
+        <div style={css('flex:1;min-height:0;overflow:auto;padding:0 20px 22px;display:flex;flex-direction:column;gap:20px')}>
+          {groups.map(([title, rows]) => (
+            <div key={title} style={css('display:flex;flex-direction:column;gap:8px')}>
+              <span style={css(LABEL)}>{title}</span>
+              <div style={css('border-radius:12px;background:var(--surface-2)')}>
+                {rows.map(([k, long, m, c], i) => (
+                  <div key={k} style={css(`display:flex;gap:12px;padding:11px 14px;${i ? 'border-top:1px solid var(--line)' : ''}`)}>
+                    <span style={css("flex:none;width:130px;display:flex;align-items:baseline;gap:6px;font:600 13px/1.4 'JetBrains Mono';color:var(--ink)")}>{c && <span style={css(`flex:none;width:8px;height:8px;border-radius:50%;background:${c};transform:translateY(-1px)`)} />}{k}</span>
+                    <span style={css('flex:1;min-width:0;font-size:14px;line-height:1.45;color:var(--ink-2)')}>{long && <b style={css('display:block;color:var(--ink)')}>{long}</b>}{m}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function SyncDialog({ sx }) {
+  const BTN = 'height:40px;padding:0 14px;display:inline-flex;align-items:center;gap:7px;border-radius:10px;font-weight:700;font-size:14px;cursor:pointer';
+  const PRIMARY = BTN + ';border:0;background:var(--accent);color:var(--on-accent)';
+  const PLAIN = BTN + ';border:1px solid var(--line-2);background:var(--surface);color:var(--ink)';
+  return (
+    <>
+      <div className="no-drag" onClick={sx.choose ? undefined : sx.close} style={css('position:fixed;inset:0;z-index:90;background:rgba(10,10,14,.32);animation:uxFade .2s ease both')} />
+      <div role="dialog" aria-modal="true" aria-label="Google Drive sync" className="no-drag" style={css('position:fixed;z-index:91;left:50%;top:50%;transform:translate(-50%,-50%);width:min(480px,calc(100vw - 32px));display:flex;flex-direction:column;background:rgb(var(--paper-rgb));border:1px solid rgba(var(--glass),.8);border-radius:20px;box-shadow:0 30px 80px rgba(var(--shadow-rgb),.28);overflow:hidden;animation:uxFade .2s ease both')}>
+        <div style={css('display:flex;gap:12px;align-items:flex-start;padding:20px 20px 6px')}>
+          <span style={css('flex:none;width:40px;height:40px;border-radius:11px;background:var(--accent-tint);color:var(--accent);display:grid;place-items:center')}><I s={22}>{sx.choose ? 'cloud_sync' : 'cloud'}</I></span>
+          <div style={css('flex:1;min-width:0')}>
+            <div style={css("font:500 26px/1.15 'Newsreader',serif;color:var(--ink)")}>{sx.choose ? 'Google Drive already has a board' : 'Sync with Google Drive'}</div>
+            <div style={css('margin-top:3px;font-size:13.5px;line-height:1.45;color:var(--ink-3)')}>
+              {sx.choose ? 'Pick which board to keep. From then on, changes on your Mac and iPad merge automatically.'
+                : sx.isFolder ? 'Test mode: syncing through a folder instead of Google Drive.'
+                  : 'Keeps this board the same on your Mac and iPad. It’s saved in a “Docboard” folder in your Google Drive, and Docboard only sees the files it creates.'}
+            </div>
+          </div>
+          {!sx.choose && <button onClick={sx.close} title="Close" style={css('flex:none;width:36px;height:36px;border:0;border-radius:10px;background:transparent;color:var(--ink-2);display:grid;place-items:center;cursor:pointer')}><I s={20}>close</I></button>}
+        </div>
+        <div style={css('padding:14px 20px 20px;display:flex;flex-direction:column;gap:14px')}>
+          {!sx.configured && (
+            <div style={css('padding:12px 14px;border-radius:12px;background:var(--surface-2);font-size:13.5px;line-height:1.5;color:var(--ink-2)')}>This build has no Google sign-in keys yet. Add <span style={css("font-family:'JetBrains Mono'")}>mac/google-oauth.json</span> and rebuild. The README explains how.</div>
+          )}
+          {sx.configured && sx.off && (
+            <>
+              {sx.error && <div style={css('font-size:13.5px;line-height:1.45;color:var(--danger)')}>{sx.error}</div>}
+              <div style={css('display:flex;justify-content:flex-end')}><button onClick={sx.signIn} style={css(PRIMARY)}><I s={18}>login</I>Sign in with Google</button></div>
+            </>
+          )}
+          {sx.signingIn && (
+            <>
+              <div style={css('padding:12px 14px;border-radius:12px;background:var(--surface-2);font-size:14px;line-height:1.5;color:var(--ink-2)')}>Finish signing in in your browser, then come back here.</div>
+              <div style={css('display:flex;justify-content:flex-end')}><button onClick={sx.cancelSignIn} style={css(PLAIN)}>Cancel</button></div>
+            </>
+          )}
+          {sx.choose && (
+            <>
+              <div style={css('padding:12px 14px;border-radius:12px;background:var(--surface-2);display:flex;flex-direction:column;gap:4px')}>
+                <span style={css("font:500 19px/1.25 'Newsreader',serif;color:var(--ink)")}>{sx.choiceTitle}</span>
+                <span style={css("font:500 12px/1.4 'JetBrains Mono';color:var(--ink-3)")}>{sx.choiceMeta}</span>
+              </div>
+              <div style={css('font-size:12.5px;line-height:1.45;color:var(--ink-3)')}>If you use Drive’s board, this Mac’s board is first saved to a backup file in Docboard’s Backups folder.</div>
+              <div style={css('display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap')}>
+                <button onClick={sx.cancelChoice} style={css(BTN + ';border:0;background:transparent;color:var(--ink-2)')}>Cancel</button>
+                <button onClick={sx.useLocal} style={css(PLAIN)}>Replace with this Mac’s board</button>
+                <button onClick={sx.useRemote} style={css(PRIMARY)}><I s={18}>download</I>Use Drive’s board</button>
+              </div>
+            </>
+          )}
+          {(sx.on || sx.signedOut) && (
+            <>
+              <div style={css('padding:12px 14px;border-radius:12px;background:var(--surface-2);display:flex;align-items:center;gap:10px')}>
+                <I s={22} st={`color:${sx.tone === 'var(--danger)' ? 'var(--danger)' : 'var(--success)'}`}>{sx.icon}</I>
+                <div style={css('flex:1;min-width:0;display:flex;flex-direction:column;gap:3px')}>
+                  <span style={css('font-weight:700;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis')}>{sx.acct || (sx.isFolder ? 'Test folder' : 'Google Drive')}</span>
+                  <span style={css(`font-size:13px;line-height:1.4;color:${sx.tone}`)}>{sx.line}</span>
+                </div>
+              </div>
+              <div style={css('display:flex;gap:8px;justify-content:flex-end')}>
+                <button onClick={sx.disconnect} style={css(BTN + ';border:0;background:transparent;color:var(--ink-2)')}>Stop syncing</button>
+                {sx.signedOut
+                  ? <button onClick={sx.signIn} style={css(PRIMARY)}><I s={18}>login</I>Sign in again</button>
+                  : <button onClick={sx.now} style={css(PLAIN)}><I s={18}>sync</I>Sync now</button>}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </>
   );
 }
 

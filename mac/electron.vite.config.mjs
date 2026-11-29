@@ -1,4 +1,5 @@
 import { resolve } from 'node:path'
+import { readFileSync } from 'node:fs'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 
@@ -24,9 +25,18 @@ function csp() {
   }
 }
 
+// Google OAuth client for Drive sync (git-ignored; see README › Sync). Missing file = sync not configured.
+function googleOAuth() {
+  try {
+    const j = JSON.parse(readFileSync(resolve(__dirname, 'google-oauth.json'), 'utf8'))
+    return { clientId: String(j.clientId || ''), clientSecret: String(j.clientSecret || '') }
+  } catch (_) { return null }
+}
+
 export default defineConfig({
   main: {
-    build: { outDir: 'out/main' }
+    build: { outDir: 'out/main' },
+    define: { __GOOGLE_OAUTH__: JSON.stringify(googleOAuth()) }
   },
   preload: {
     build: { outDir: 'out/preload' }

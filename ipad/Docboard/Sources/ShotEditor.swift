@@ -26,12 +26,13 @@ struct ShotEditor: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         framePanel(s)
-                        section("Footage") {
+                        section("Footage", info: true) {
                             FlowLayout(spacing: 6) {
                                 ForEach(FootageType.allCases, id: \.self) { t in
                                     Chip(label: t.rawValue, active: s.type == t, dot: t.color, height: m.hbChip) { store.setShot(s.id, \.type, t, undo: "Footage") }
                                 }
                             }
+                            TermNote(term: s.type.rawValue, meaning: s.type.meaning)
                         }
                         section("Framing") {
                             FlowLayout(spacing: 6) {
@@ -39,6 +40,7 @@ struct ShotEditor: View {
                                     Chip(label: f.rawValue, active: s.framing == f, height: m.hbChip) { store.setShot(s.id, \.framing, f, undo: "Framing") }
                                 }
                             }
+                            TermNote(term: "\(s.framing.rawValue) · \(s.framing.displayName)", meaning: s.framing.meaning)
                         }
                         section("Camera movement") {
                             FlowLayout(spacing: 6) {
@@ -46,6 +48,7 @@ struct ShotEditor: View {
                                     Chip(label: mv.rawValue, active: s.move == mv, height: m.hbChip) { store.setShot(s.id, \.move, mv, undo: "Movement") }
                                 }
                             }
+                            TermNote(term: s.move.rawValue, meaning: s.move.meaning)
                         }
                         section("Duration") { duration(s) }
                         section("Video — what we see") {
@@ -66,6 +69,7 @@ struct ShotEditor: View {
                                     Chip(label: st.label, active: s.status == st, dot: st.color, height: m.hbChip) { store.setShot(s.id, \.status, st, undo: "Status") }
                                 }
                             }
+                            TermNote(term: s.status.label, meaning: s.status.meaning)
                         }
                         section("Sequence") {
                             FlowLayout(spacing: 6) {
@@ -320,9 +324,20 @@ struct ShotEditor: View {
         .accessibilityLabel(label)
     }
 
-    private func section<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
+    private func section<C: View>(_ title: String, info: Bool = false, @ViewBuilder _ content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text(title).label11()
+            HStack(spacing: 6) {
+                Text(title).label11()
+                Spacer(minLength: 0)
+                if info {
+                    Button { store.glossaryOpen = true } label: {
+                        Label("What do these mean?", systemImage: "questionmark.circle")
+                            .font(F.ui(12.5, .semibold)).foregroundStyle(T.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                }
+            }
             content()
         }
     }

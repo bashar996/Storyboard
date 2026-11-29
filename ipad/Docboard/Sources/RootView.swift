@@ -37,6 +37,18 @@ struct RootView: View {
                 .environment(store)
                 .preferredColorScheme(theme == "dark" ? .dark : theme == "light" ? .light : nil)
         }
+        .sheet(isPresented: $store.syncOpen) {
+            SyncSheet()
+                .environment(store)
+                .preferredColorScheme(theme == "dark" ? .dark : theme == "light" ? .light : nil)
+        }
+        .sheet(isPresented: $store.glossaryOpen) {
+            GlossarySheet()
+                .preferredColorScheme(theme == "dark" ? .dark : theme == "light" ? .light : nil)
+        }
+        .onChange(of: store.sync.phase) { _, p in
+            if p == .choose && !store.syncOpen { store.menuOpen = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { store.syncOpen = true } }
+        }
         .onOpenURL { url in openURL = url }
         .alert("Open this backup?", isPresented: Binding(get: { openURL != nil }, set: { if !$0 { openURL = nil } })) {
             Button("Replace Board", role: .destructive) { if let u = openURL { importFile(u) }; openURL = nil }
@@ -257,6 +269,12 @@ struct HeaderBar: View {
                 .padding(.horizontal, 6)
             }
             if !m.compact { ViewSegment() }
+            if store.sync.enabled || store.sync.phase == .signedOut {
+                let bad = store.sync.phase == .error || store.sync.phase == .signedOut
+                IconButton(symbol: SyncBadge.symbol(store.sync), iconSize: 19, tint: bad ? T.danger : T.ink2, label: "Google Drive sync: " + SyncBadge.line(store.sync)) {
+                    store.syncOpen = true
+                }
+            }
             IconButton(symbol: scheme == .dark ? "sun.max" : "moon", iconSize: 19, label: "Light or dark") {
                 theme = scheme == .dark ? "light" : "dark"
             }
@@ -333,7 +351,9 @@ struct BoardMenu: View {
                         Chip(label: a.rawValue, active: store.board.aspect == a, height: 36, mono: true) { store.setAspect(a) }
                     }
                 }
-                .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 8)
+                .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 4)
+                TermNote(term: store.board.aspect.rawValue, meaning: store.board.aspect.meaning)
+                    .padding(.horizontal, 10).padding(.bottom, 8)
 
                 Text("Card size").label11().padding(.horizontal, 10).padding(.top, 4).padding(.bottom, 4)
                 HStack(spacing: 5) {
@@ -349,13 +369,21 @@ struct BoardMenu: View {
                 .padding(.horizontal, 10).frame(minHeight: 44)
 
                 Divider().overlay(T.line).padding(.horizontal, 6).padding(.vertical, 4)
+                menuRow(store.sync.enabled ? SyncBadge.symbol(store.sync) : "icloud", store.sync.enabled ? "Google Drive sync: On" : "Sync with Google Drive…") {
+                    store.menuOpen = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { store.syncOpen = true }
+                }
+                menuRow("character.book.closed", "Shot terms explained") {
+                    store.menuOpen = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { store.glossaryOpen = true }
+                }
                 menuRow("sparkles", "Export for Claude Design…") { store.exportForDesign(.film) }
                 menuRow("square.and.arrow.up", "Export backup…") { store.exportRequested = true }
                 menuRow("square.and.arrow.down", "Import backup…") { store.menuOpen = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { store.importRequested = true } }
                 Divider().overlay(T.line).padding(.horizontal, 6).padding(.vertical, 4)
                 menuRow("doc.badge.plus", "Start a blank board") { store.newBoardAsk() }
                 menuRow("book", "Load sample board", dim: true) { store.loadSampleAsk() }
-                Text("Saved on this iPad. Export a backup to AirDrop or save it to Files, then import it in Docboard on your Mac.")
+                Text(store.sync.enabled ? "Saved on this iPad and synced with Google Drive\(store.sync.account.map { " (\($0))" } ?? "")." : "Saved on this iPad. Turn on Google Drive sync to keep it the same on your Mac.")
                     .font(F.ui(12.5)).foregroundStyle(T.ink3).lineSpacing(3)
                     .padding(.horizontal, 12).padding(.vertical, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)

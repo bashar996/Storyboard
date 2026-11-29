@@ -11,3 +11,6 @@ out/
 release/
 *.log
 .vite/
+# Personal build settings
+ipad/Config/Secrets.xcconfig
+mac/google-oauth.json

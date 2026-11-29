@@ -1,0 +1,5 @@
+// Shared build settings. Personal values (signing team, Google sign-in client) go in
+// Secrets.xcconfig next to this file, which git ignores. Copy Secrets.example.xcconfig to start.
+DEVELOPMENT_TEAM =
+GOOGLE_IOS_CLIENT_ID =
+#include? "Secrets.xcconfig"
